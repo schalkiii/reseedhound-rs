@@ -26,4 +26,3 @@ aes = { workspace = true }
 cbc = { workspace = true }
 md-5 = { workspace = true }
 quick-xml = { workspace = true }
-rand = { workspace = true }

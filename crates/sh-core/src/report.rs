@@ -85,9 +85,9 @@ impl ReportGenerator {
                 "  | {} | {} | {} | {} | {} |",
                 pad_str(":--:", 6, '^'),
                 pad_str(&format!(":{}", "-".repeat(name_width)), name_width + 2, '^'),
-                pad_str(&"-".repeat(7), 8, '>'),
-                pad_str(&"-".repeat(7), 8, '>'),
-                pad_str(&"-".repeat(7), 8, '>'),
+                pad_str("------:", 8, '>'),
+                pad_str("------:", 8, '>'),
+                pad_str("------:", 8, '>'),
             ));
             for row in &rows {
                 lines.push(format!(

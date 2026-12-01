@@ -1,6 +1,6 @@
 # ReseedHound RS
 
-PT 辅种引擎——[ReseedHound](../ReseedHound)（Python）的全量 Rust 重写。扫描本地种子目录，
+PT 辅种引擎——ReseedHound（Python，源码在 `D:\workspace\SeedHound`）的全量 Rust 重写。扫描本地种子目录，
 跨 PT 站点匹配同内容种子（pieces_hash / HDArea info_hash / Jackett 三通道），自动添加到
 qBittorrent / Transmission 做种。单二进制、原生 GUI、Windows 托盘常驻。
 
@@ -58,5 +58,9 @@ crates/
 
 - [docs/PYTHON-INDEX.md](docs/PYTHON-INDEX.md) — Python 版行为规格基线
 - [docs/RUST-PLAN.md](docs/RUST-PLAN.md) — 重写计划与里程碑
-- [docs/AUDIT-REPORT-2026-11-17.md](docs/AUDIT-REPORT-2026-11-17.md) — 最近一轮审计
+- [docs/AUDIT-REPORT-2026-12-02.md](docs/AUDIT-REPORT-2026-12-02.md) — 最新一轮审计与 Python/Rust 配置差异
+- [docs/REALRUN-2026-12-02.md](docs/REALRUN-2026-12-02.md) — qB 5.3 真实配置辅种记录与问题排查
+- [docs/CROSS-AUDIT-PY-RS-2026-11-17.md](docs/CROSS-AUDIT-PY-RS-2026-11-17.md) — Python ↔ Rust 行为交叉核对
+- [docs/CONFIG-FIX-2026-11-17.md](docs/CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 实机修复
+- [docs/PERF-2026-11-17.md](docs/PERF-2026-11-17.md) — 文件日志与热路径性能实测
 - [docs/BENCHMARK.md](docs/BENCHMARK.md) — 与 Python 版性能对比

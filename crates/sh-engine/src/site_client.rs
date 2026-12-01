@@ -59,6 +59,30 @@ pub fn detect_html_reason(data: &[u8]) -> Option<&'static str> {
     None
 }
 
+/// 按字节上限截取字符串前缀，保证不切断 UTF-8 字符。
+fn char_prefix(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = 0;
+    for (i, ch) in text.char_indices() {
+        if i + ch.len_utf8() > max_bytes {
+            break;
+        }
+        end = i + ch.len_utf8();
+    }
+    &text[..end]
+}
+
+/// reqwest 请求错误 → 下载原因：超时单独标记（用于站点超时熔断）。
+fn request_error_reason(err: &reqwest::Error) -> DownloadReason {
+    if err.is_timeout() {
+        DownloadReason::Timeout
+    } else {
+        DownloadReason::ConnectionError
+    }
+}
+
 /// 与 Python RATE_LIMIT_HINT_PATTERNS / RATE_LIMIT_KEYWORDS 对齐。
 /// 返回建议等待秒数；None 表示非限流响应。
 pub fn parse_rate_limit_response(data: &[u8]) -> Option<f64> {
@@ -66,7 +90,7 @@ pub fn parse_rate_limit_response(data: &[u8]) -> Option<f64> {
         return None;
     }
     let text = String::from_utf8_lossy(data);
-    let first = &text[..text.len().min(500)];
+    let first = char_prefix(&text, 500);
     let has_keyword = RATE_LIMIT_KEYWORDS.iter().any(|kw| first.contains(kw));
     if !has_keyword {
         return None;
@@ -91,7 +115,7 @@ pub fn is_likely_text_error(data: &[u8]) -> Option<f64> {
         return None;
     }
     let text = String::from_utf8_lossy(data);
-    let first = &text[..text.len().min(200)];
+    let first = char_prefix(&text, 200);
     let has_keyword = RATE_LIMIT_KEYWORDS.iter().any(|kw| first.contains(kw));
     if !has_keyword {
         return None;
@@ -429,7 +453,7 @@ impl SiteClient {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("下载错误 {url}: {e}");
-                return (None, DownloadReason::ConnectionError);
+                return (None, request_error_reason(&e));
             }
         };
         // reqwest 默认跟随重定向。Python 版未 follow，对 redirect 到 login 的场景
@@ -437,16 +461,25 @@ impl SiteClient {
         let final_url = resp.url().clone();
         let status = resp.status();
         let headers = resp.headers().clone();
+        // 对齐 Python：错误日志带上 Content-Type 便于定位 HTML/文本错误页
+        let content_type = headers
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         let data = match resp.bytes().await {
             Ok(b) => b.to_vec(),
             Err(e) => {
                 tracing::warn!("下载错误 {url}: {e}");
-                return (None, DownloadReason::ConnectionError);
+                return (None, request_error_reason(&e));
             }
         };
 
         if !status.is_success() {
-            tracing::warn!("下载失败 {url}: HTTP {} ", status.as_u16());
+            tracing::warn!(
+                "下载失败 {url}: HTTP {} (Content-Type: {content_type})",
+                status.as_u16()
+            );
             // reqwest 已跟随重定向；若最终落在 login 页面（3xx→login 的语义等价）
             if final_url.as_str().to_lowercase().contains("login") {
                 tracing::warn!("  站点 {site_name} 需要登录 Cookie，已标记为 auth_required");
@@ -457,7 +490,7 @@ impl SiteClient {
             }
             if let Some(delay) = parse_rate_limit_response(&data) {
                 tracing::warn!(
-                    "  服务器返回限流响应 (HTTP {}, 大小 {})",
+                    "  服务器返回限流响应 (HTTP {}, Content-Type: {content_type}, 大小 {})",
                     status.as_u16(),
                     data.len()
                 );
@@ -477,7 +510,7 @@ impl SiteClient {
         if is_html {
             let reason = detect_html_reason(&data);
             tracing::warn!(
-                "下载返回HTML而非torrent: {url} (大小: {}, 原因: {})",
+                "下载返回HTML而非torrent: {url} (Content-Type: {content_type}, 大小: {}, 原因: {})",
                 data.len(),
                 reason.unwrap_or("未知")
             );
@@ -491,17 +524,22 @@ impl SiteClient {
         }
 
         if let Some(delay) = is_likely_text_error(&data) {
-            tracing::warn!("下载返回文本错误而非torrent: {url} (大小: {})", data.len());
+            tracing::warn!(
+                "下载返回文本错误而非torrent: {url} (Content-Type: {content_type}, 大小: {})",
+                data.len()
+            );
             self.bump_host_backoff(url, delay).await;
             return (None, DownloadReason::RateLimit);
         }
 
         if data.is_empty() || data.len() < 20 {
-            tracing::warn!("下载数据过短 ({} 字节): {url}", data.len());
+            tracing::warn!(
+                "下载数据过短 ({} 字节): {url} (Content-Type: {content_type})",
+                data.len()
+            );
             return (None, DownloadReason::TooShort);
         }
 
-        let _ = headers; // Content-Type 仅用于 Python 日志；Rust 版语义等价
         (Some(data), DownloadReason::Ok)
     }
 
@@ -605,6 +643,14 @@ impl SiteClient {
                                 .and_then(|v| v.to_str().ok())
                                 .and_then(|v| v.parse::<f64>().ok())
                                 .unwrap_or(5.0);
+                            last_error = format!("HTTP 429 (Retry-After {retry_after}s)");
+                            if first_error.is_empty() {
+                                first_error = last_error.clone();
+                            }
+                            tracing::debug!(
+                                "{last_error} from {url}{suffix} (attempt {}/{retries})",
+                                attempt + 1
+                            );
                             tokio::time::sleep(Duration::from_secs_f64(retry_after)).await;
                             continue;
                         }
@@ -650,6 +696,17 @@ impl SiteClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn char_prefix_never_splits_utf8() {
+        let text = "中文种子名".repeat(200);
+        for limit in [1usize, 2, 3, 500, 999] {
+            let head = char_prefix(&text, limit);
+            assert!(text.starts_with(head));
+            assert!(head.len() <= limit.max(3));
+        }
+        assert_eq!(char_prefix("abc", 10), "abc");
+    }
 
     #[test]
     fn site_cookie_matches_by_host() {

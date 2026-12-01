@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 
 use sh_core::cache::TorrentCache;
 use sh_core::config::{Config, DownloaderRole};
@@ -81,11 +81,66 @@ pub struct RunOptions {
     pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
+/// 单颗种子的阶段3结果（跨 spawn 聚合，避免逐个字段拆元组）。
+#[derive(Default)]
+struct TaskOutcome {
+    failed: u64,
+    failed_by_site: HashMap<String, u64>,
+    credential_failures: HashMap<String, String>,
+    skipped: u64,
+    already: u64,
+    succeeded: u64,
+    succeeded_by_site: HashMap<String, u64>,
+}
+
+/// 收口单颗种子的失败统计（对齐 Python：任一站点成功则丢弃本次失败计数）。
+fn settle_piece(
+    outcome: &mut TaskOutcome,
+    piece_succeeded: bool,
+    failed_by_site: HashMap<String, u64>,
+) {
+    if piece_succeeded {
+        outcome.failed = 0;
+        outcome.failed_by_site.clear();
+    } else {
+        outcome.failed_by_site = failed_by_site;
+    }
+}
+
 /// 本轮是否已被终止（批次边界检查，粒度 = 一批查询 / 一颗种子）。
 fn is_cancelled(cancel: &Option<Arc<std::sync::atomic::AtomicBool>>) -> bool {
     cancel
         .as_ref()
         .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// 添加成功后确认种子真的在做种（对齐 Python `_ensure_started`）。
+///
+/// qB 全局 `add_stopped_enabled=true` 时，即使 add 时显式传 stopped=false，
+/// 个别版本仍可能以 stoppedUP 落库；这里最多补 3 次 resume，每次间隔 0.6s。
+async fn ensure_started(
+    dl: &DownloaderClient,
+    info_hash: &str,
+    file_name: &str,
+    site_name: &str,
+) {
+    if !matches!(dl.conn_kind(), DownloaderKind::Qbittorrent) {
+        return;
+    }
+    for _ in 0..3 {
+        tokio::time::sleep(std::time::Duration::from_secs_f64(0.6)).await;
+        let Some((_, state)) = dl.qb_torrent_info(info_hash).await else {
+            continue;
+        };
+        if !STOPPED_COMPLETE_STATES.contains(&state.as_str()) {
+            return;
+        }
+        if dl.qb_resume(info_hash).await {
+            tracing::info!("自动开始: {file_name} ({site_name}, {state})");
+            return;
+        }
+    }
+    tracing::warn!("自动开始失败，种子仍处于停止态: {file_name} ({site_name})");
 }
 
 pub struct ReseedEngine {
@@ -95,8 +150,8 @@ pub struct ReseedEngine {
     client: Arc<SiteClient>,
     hdarea: Arc<HdareaMatcher>,
     jackett: Option<Arc<JackettClient>>,
-    downloader: Mutex<Option<Arc<tokio::sync::Mutex<DownloaderClient>>>>,
-    src_downloader: Mutex<Option<Arc<tokio::sync::Mutex<DownloaderClient>>>>,
+    /// 目标下载器。客户端内部自管会话、可并发调用；这里只在 start 时写入。
+    downloader: RwLock<Option<Arc<DownloaderClient>>>,
     mode: String,
     batch_size: usize,
 }
@@ -182,8 +237,7 @@ impl ReseedEngine {
             client,
             hdarea: Arc::new(hdarea),
             jackett,
-            downloader: Mutex::new(None),
-            src_downloader: Mutex::new(None),
+            downloader: RwLock::new(None),
             mode,
             batch_size: config.batch_size(),
         })
@@ -211,21 +265,16 @@ impl ReseedEngine {
 
         // 主下载器 = destination（双下载器模式）或唯一 downloader
         let conn = self.build_conn(DownloaderRole::Destination)?;
-        let mut dl = DownloaderClient::new(conn);
-        if !self.test_downloader(&mut dl).await {
+        let dl = Arc::new(DownloaderClient::new(conn));
+        if !self.test_downloader(&dl).await {
             anyhow::bail!("下载器连接失败");
         }
-        *self.downloader.lock().await = Some(Arc::new(tokio::sync::Mutex::new(dl)));
+        *self.downloader.write().await = Some(dl);
 
         if self.config.is_dual_downloader() {
-            let src_conn = self.build_conn(DownloaderRole::Source)?;
-            let mut src = DownloaderClient::new(src_conn);
-            if self.test_downloader(&mut src).await {
-                *self.src_downloader.lock().await = Some(Arc::new(tokio::sync::Mutex::new(src)));
-                tracing::info!("双下载器模式: 源 -> 目标 连接成功");
-            } else {
-                tracing::warn!("源下载器连接失败，将使用本地文件路径扫描");
-            }
+            // 双下载器只影响配置角色（torrent_dir 取 source 角色）；
+            // 目标下载器仍是 destination，源端不需要额外网络连接。
+            tracing::info!("双下载器模式: 源种子目录 -> 目标下载器");
         }
         Ok(())
     }
@@ -244,11 +293,11 @@ impl ReseedEngine {
         })
     }
 
-    async fn test_downloader(&self, _dl: &mut DownloaderClient) -> bool {
+    async fn test_downloader(&self, dl: &DownloaderClient) -> bool {
         // 连接测试：qB 登录 / TR session 探测由首次实际调用完成，这里做轻量探测
-        match _dl.conn_kind() {
-            DownloaderKind::Qbittorrent => _dl.qb_login().await.is_ok(),
-            DownloaderKind::Transmission => _dl.tr_ping().await,
+        match dl.conn_kind() {
+            DownloaderKind::Qbittorrent => dl.qb_login().await.is_ok(),
+            DownloaderKind::Transmission => dl.tr_ping().await,
         }
     }
 
@@ -532,6 +581,7 @@ impl ReseedEngine {
             handles.push((
                 site.name.clone(),
                 tokio::spawn(async move {
+                    let _site_permit = permit;
                     if is_hdarea_site(site.api_type.as_deref().unwrap_or("")) {
                         let info_hashes: Vec<String> = site_hashes
                             .iter()
@@ -685,7 +735,6 @@ impl ReseedEngine {
                     }
                 }),
             ));
-            drop(permit);
         }
 
         // 收集
@@ -765,13 +814,13 @@ impl ReseedEngine {
 
         // 下载器现有种子 info_hash 全量集合（增量去重 + 统计口径对齐 Python：
         // 已在下载器的种子直接记成功，不再发起 add 请求）
-        let qb_existing_hashes: HashSet<String> = {
-            let guard = self.downloader.lock().await;
-            match &*guard {
-                Some(d) => d.lock().await.qb_get_all_info_hashes().await.unwrap_or_default(),
+        let qb_existing_hashes: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new({
+            let guard = self.downloader.read().await;
+            match guard.as_ref() {
+                Some(d) => d.qb_get_all_info_hashes().await.unwrap_or_default(),
                 None => HashSet::new(),
             }
-        };
+        }));
 
         let site_configs: HashMap<&str, &sh_core::config::SiteEntry> =
             sites.iter().map(|s| (s.name.as_str(), s)).collect();
@@ -818,11 +867,10 @@ impl ReseedEngine {
                         .map(|u| ((sn.clone(), *tid), u.clone()))
                 })
                 .collect();
-            let site_configs_owned: Vec<sh_core::config::SiteEntry> = matches
+            let site_configs_owned: Vec<Option<sh_core::config::SiteEntry>> = matches
                 .iter()
                 .map(|(sn, _, _)| site_configs.get(sn.as_str()).map(|s| (*s).clone()))
-                .collect::<Option<Vec<_>>>()
-                .unwrap_or_default();
+                .collect();
             let torrent_tag = torrent_tag.clone();
             let no_access = no_access_sites.clone();
             let site_download_counts = site_download_counts.clone();
@@ -832,38 +880,39 @@ impl ReseedEngine {
             let qb_existing = qb_existing_hashes.clone();
             let client = self.client.clone();
             let cache = self.cache.clone();
-            let dl = self.downloader.lock().await.clone(); // Option<Arc<Mutex<DownloaderClient>>>
+            let dl = self.downloader.read().await.clone(); // Option<Arc<DownloaderClient>>
             let cancel = cancel.as_ref().cloned();
 
             handles.push(tokio::spawn(async move {
+                let _add_permit = permit;
                 if is_cancelled(&cancel) {
-                    return (0, HashMap::new(), HashMap::new(), false, 0);
+                    return TaskOutcome::default();
                 }
-                let mut piece_failed = 0u64;
+                let mut outcome = TaskOutcome::default();
+                let mut piece_succeeded = false;
+                let mut source_skipped = false;
                 let mut piece_failed_by_site: HashMap<String, u64> = HashMap::new();
                 let mut credential_failures: HashMap<String, String> = HashMap::new();
-                let mut skipped = false;
-                let mut already = 0u64;
                 let mut source_save_path: Option<String> = None;
 
                 // 源种子状态前置检查（对齐 Python get_torrent_info）：
                 // 不在下载器 / 正在下载中则整颗跳过，避免无效的站点下载请求；
                 // 同时取源种子 save_path，供辅种种子落盘到同一目录。
                 if let Some(dl) = dl.as_ref() {
-                    let guard = dl.lock().await;
-                    let info = guard.qb_torrent_info(&entry.info_hash).await;
-                    drop(guard);
+                    let info = dl.qb_torrent_info(&entry.info_hash).await;
                     match info.as_ref().map(|(_, state)| state.as_str()) {
                         None => {
                             tracing::debug!(
                                 "跳过辅种: 源种子 {} 无法从下载器获取信息(可能已移除/离线)",
                                 entry.file_name
                             );
-                            skipped = true;
+                            outcome.skipped += 1;
+                            source_skipped = true;
                         }
                         Some("downloading") => {
                             tracing::debug!("跳过辅种: 源种子 {} 正在下载中", entry.file_name);
-                            skipped = true;
+                            outcome.skipped += 1;
+                            source_skipped = true;
                         }
                         Some(_) => {
                             source_save_path = info.map(|(path, _)| path).filter(|p| !p.is_empty());
@@ -872,12 +921,11 @@ impl ReseedEngine {
                 }
 
                 for (i, (site_name, torrent_id, site_url)) in matches.iter().enumerate() {
-                    if skipped || is_cancelled(&cancel) {
+                    if source_skipped || is_cancelled(&cancel) {
                         break;
                     }
-                    let site_cfg = match site_configs_owned.get(i) {
-                        Some(s) => s,
-                        None => continue,
+                    let Some(site_cfg) = site_configs_owned.get(i).and_then(|c| c.as_ref()) else {
+                        continue;
                     };
                     {
                         let na = no_access.lock().await;
@@ -925,9 +973,29 @@ impl ReseedEngine {
                             continue;
                         }
                     }
-                    let (data, reason) = client
+                    let (mut data, mut reason) = client
                         .try_download(&dl_url, site_name, *torrent_id)
                         .await;
+                    // HDArea 短效直链可能已过期（1800s）：403 时退回 apikey 直链重试一次
+                    if data.is_none()
+                        && reason == crate::site_client::DownloadReason::HttpStatus(403)
+                        && is_hdarea_site(site_cfg.api_type.as_deref().unwrap_or(""))
+                    {
+                        let fallback_key = site_cfg.api_key.as_deref().unwrap_or("");
+                        let fallback = format!(
+                            "{site_url}/download.php?id={torrent_id}&apikey={fallback_key}"
+                        );
+                        if !fallback_key.is_empty() && fallback != dl_url {
+                            tracing::info!(
+                                "站点 {site_name} 短效直链返回 403，改用 apikey 重试 (id={torrent_id})"
+                            );
+                            let retry = client
+                                .try_download(&fallback, site_name, *torrent_id)
+                                .await;
+                            data = retry.0;
+                            reason = retry.1;
+                        }
+                    }
                     // 计数只含真实发起的请求（死种缓存命中不消耗配额，不计）
                     if reason != crate::site_client::DownloadReason::DeadCached {
                         *site_download_counts
@@ -939,10 +1007,11 @@ impl ReseedEngine {
                     let Some(torrent_data) = data else {
                         let reason_s = reason_str(&reason);
                         if reason_s == "dead_cached" {
-                            // 已知死种：静默跳过
+                            // 已知死种：与 Python 一致计入「跳过」后继续下一站
+                            outcome.skipped += 1;
                             continue;
                         }
-                        piece_failed += 1;
+                        outcome.failed += 1;
                         *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
                         if reason_s == "timeout" {
                             let mut t = timeouts.lock().await;
@@ -981,11 +1050,18 @@ impl ReseedEngine {
 
                     let parsed = parse_bytes(&torrent_data, &entry.file_name, &entry.file_path);
                     let Some(parsed) = parsed else {
-                        piece_failed += 1;
+                        outcome.failed += 1;
                         *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
+                        // 对齐 Python：打印前 20 字节 hex，短文本错误页（如账号停用）可直接辨认
+                        let head_hex: String = torrent_data
+                            .iter()
+                            .take(20)
+                            .map(|b| format!("{b:02x}"))
+                            .collect();
                         tracing::warn!(
-                            "下载的不是有效torrent文件: {} (站点: {site_name}, 大小: {})",
-                            entry.file_name, torrent_data.len()
+                            "下载的不是有效torrent文件: {} (站点: {site_name}, 大小: {}, 前20字节: {head_hex})",
+                            entry.file_name,
+                            torrent_data.len()
                         );
                         continue;
                     };
@@ -993,13 +1069,15 @@ impl ReseedEngine {
                     // 存活确认：清除死种记录
                     let _ = cache.clear_dead_if_alive(site_name, *torrent_id);
 
-                    // 增量去重（对齐 Python qb_info_hashes）：已存在直接记成功
+                    // 增量去重（对齐 Python qb_info_hashes）：已存在直接记「已存在」
                     // 并写入辅种记录，跳过下载器 add 请求（双方均为小写 hex）
-                    if qb_existing.contains(&parsed.info_hash) {
+                    let already_exists = qb_existing.lock().await.contains(&parsed.info_hash);
+                    if already_exists {
                         let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
                         // INFO 级可见：此前只打 debug，表现为「配额消耗了、qB 没新增、
                         // 成功失败都是 0」——实际是目标种子已在下载器，跳过添加
-                        already += 1;
+                        piece_succeeded = true;
+                        outcome.already += 1;
                         tracing::info!(
                             "已在下载器: {} -> {site_name} (id={torrent_id})，跳过添加",
                             entry.file_name
@@ -1009,28 +1087,46 @@ impl ReseedEngine {
 
                     // 添加（save_path 传源种子保存目录，辅种种子落盘同目录）
                     let Some(dl) = dl.clone() else { continue };
-                    let mut dl = dl.lock().await;
                     let result = dl
                         .add_torrent_bytes(
                             &torrent_data,
                             skip_hash,
                             auto_start,
                             Some(torrent_tag.as_str()),
-                            &parsed.info_hash,
                             source_save_path.as_deref(),
                         )
                         .await;
                     match result {
                         crate::downloader::AddOutcome::Success => {
+                            piece_succeeded = true;
+                            outcome.succeeded += 1;
+                            *outcome
+                                .succeeded_by_site
+                                .entry(site_name.clone())
+                                .or_insert(0) += 1;
+                            qb_existing
+                                .lock()
+                                .await
+                                .insert(parsed.info_hash.clone());
                             let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
                             tracing::info!(
                                 "辅种成功: {} -> {site_name} (id={torrent_id})",
                                 entry.file_name
                             );
+                            if auto_start {
+                                ensure_started(
+                                    dl.as_ref(),
+                                    &parsed.info_hash,
+                                    &entry.file_name,
+                                    site_name,
+                                )
+                                .await;
+                            }
                         }
                         crate::downloader::AddOutcome::Duplicate => {
                             // 目标已在下载器（qB 409/幂等命中）：良性终态，配额已消耗但不算失败
-                            already += 1;
+                            piece_succeeded = true;
+                            outcome.already += 1;
                             let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
                             tracing::info!(
                                 "已在下载器: {} -> {site_name} (id={torrent_id})，跳过添加",
@@ -1045,38 +1141,37 @@ impl ReseedEngine {
                                 entry.file_name,
                                 source_save_path,
                             );
-                            piece_failed += 1;
+                            outcome.failed += 1;
                             *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
                         }
                     }
                     tokio::time::sleep(std::time::Duration::from_secs_f64(0.3)).await;
                 }
 
-                (
-                    piece_failed,
-                    piece_failed_by_site,
-                    credential_failures,
-                    skipped,
-                    already,
-                )
+                // Python 口径：一颗种子只要任一站点成功（含「已在下载器」），
+                // 本次的失败不进入总失败/站点失败统计。
+                settle_piece(&mut outcome, piece_succeeded, piece_failed_by_site);
+                outcome.credential_failures = credential_failures;
+                outcome
             }));
-            drop(permit);
         }
 
         let total_entries = handles.len();
         let mut entries_done = 0usize;
         for h in handles {
-            if let Ok((failed, by_site, creds, skipped, already)) = h.await {
-                if skipped {
-                    stats.skipped_count += 1;
+            if let Ok(outcome) = h.await {
+                stats.skipped_count += outcome.skipped;
+                stats.already_in_downloader += outcome.already;
+                stats.failed_count += outcome.failed;
+                stats.succeeded_count += outcome.succeeded;
+                for (site, cnt) in outcome.succeeded_by_site {
+                    *stats.site_succeeded.entry(site).or_insert(0) += cnt;
                 }
-                stats.already_in_downloader += already;
-                stats.failed_count += failed;
-                for (site, cnt) in by_site {
+                for (site, cnt) in outcome.failed_by_site {
                     *stats.site_failed.entry(site).or_insert(0) += cnt;
                 }
                 // setdefault 语义：同站点只保留最先收到的凭据错误原因
-                for (site, reason) in creds {
+                for (site, reason) in outcome.credential_failures {
                     stats
                         .credential_failures
                         .entry(site)
@@ -1101,14 +1196,9 @@ impl ReseedEngine {
             return Ok(());
         };
         tracing::info!("[Jackett] 通过 Jackett 搜索辅种...");
-        let dl_guard = self.downloader.lock().await;
-        let qb_hashes = match &*dl_guard {
-            Some(d) => d
-                .lock()
-                .await
-                .qb_get_all_info_hashes()
-                .await
-                .unwrap_or_default(),
+        let dl = self.downloader.read().await.clone();
+        let mut qb_hashes: HashSet<String> = match dl.as_ref() {
+            Some(d) => d.qb_get_all_info_hashes().await.unwrap_or_default(),
             None => HashSet::new(),
         };
 
@@ -1152,6 +1242,8 @@ impl ReseedEngine {
                 continue;
             };
             if qb_hashes.contains(&parsed.info_hash) {
+                stats.already_in_downloader += 1;
+                tracing::info!("已在下载器: {} -> [jackett]，跳过添加", t.file_name);
                 continue;
             }
             let indexer = if result.indexer_name.is_empty() {
@@ -1159,42 +1251,78 @@ impl ReseedEngine {
             } else {
                 result.indexer_name.clone()
             };
-            // 源种子 save_path（对齐 Python Jackett 分支 get_torrent_info）
-            let dl_guard = self.downloader.lock().await;
-            if let Some(d) = &*dl_guard {
-                let mut d = d.lock().await;
-                let source_save_path = d
-                    .qb_torrent_info(&t.info_hash)
-                    .await
-                    .map(|(path, _)| path)
-                    .filter(|p| !p.is_empty());
-                let outcome = d
-                    .add_torrent_bytes(
-                        &torrent_data,
-                        false,
-                        false,
-                        Some(tag.as_str()),
-                        &parsed.info_hash,
-                        source_save_path.as_deref(),
-                    )
-                    .await;
-                match outcome {
-                    crate::downloader::AddOutcome::Success => {
-                        stats.succeeded_count += 1;
-                        *stats.site_succeeded.entry(indexer.clone()).or_insert(0) += 1;
-                        *stats.site_details.entry(indexer.clone()).or_insert(0) += 1;
-                        stats.matched_count += 1;
-                    }
-                    crate::downloader::AddOutcome::Duplicate => {
-                        stats.already_in_downloader += 1;
-                        stats.matched_count += 1;
-                    }
-                    crate::downloader::AddOutcome::Failed => {
-                        stats.failed_count += 1;
-                    }
+            // 源种子状态前置检查（对齐 Python Jackett 分支 get_torrent_info）：
+            // 源种子不存在 / 正在下载中直接跳过；同时取 save_path。
+            let Some(d) = dl.as_ref() else { continue };
+            let Some((source_save_path, source_state)) =
+                d.qb_torrent_info(&t.info_hash).await
+            else {
+                continue;
+            };
+            if source_state == "downloading" {
+                continue;
+            }
+            let save_path = Some(source_save_path.as_str()).filter(|p| !p.is_empty());
+            let outcome = d
+                .add_torrent_bytes(
+                    &torrent_data,
+                    false,
+                    true,
+                    Some(tag.as_str()),
+                    save_path,
+                )
+                .await;
+            match outcome {
+                crate::downloader::AddOutcome::Success => {
+                    stats.succeeded_count += 1;
+                    *stats.site_succeeded.entry(indexer.clone()).or_insert(0) += 1;
+                    *stats.site_details.entry(indexer.clone()).or_insert(0) += 1;
+                    stats.matched_count += 1;
+                    qb_hashes.insert(parsed.info_hash.clone());
+                    tracing::info!(
+                        "Jackett 辅种成功: {} -> {indexer}",
+                        search_name.chars().take(60).collect::<String>()
+                    );
+                }
+                crate::downloader::AddOutcome::Duplicate => {
+                    stats.already_in_downloader += 1;
+                    stats.matched_count += 1;
+                }
+                crate::downloader::AddOutcome::Failed => {
+                    stats.failed_count += 1;
                 }
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settle_piece_discards_failures_after_any_success() {
+        // 一颗种子命中两个站点：一个下载失败、另一个成功 -> 失败不计
+        let mut outcome = TaskOutcome {
+            failed: 1,
+            ..Default::default()
+        };
+        let by_site = HashMap::from([("a".to_string(), 1)]);
+        settle_piece(&mut outcome, true, by_site);
+        assert_eq!(outcome.failed, 0);
+        assert!(outcome.failed_by_site.is_empty());
+    }
+
+    #[test]
+    fn settle_piece_keeps_failures_when_all_sites_failed() {
+        let mut outcome = TaskOutcome {
+            failed: 2,
+            ..Default::default()
+        };
+        let by_site = HashMap::from([("a".to_string(), 1), ("b".to_string(), 1)]);
+        settle_piece(&mut outcome, false, by_site.clone());
+        assert_eq!(outcome.failed, 2);
+        assert_eq!(outcome.failed_by_site, by_site);
     }
 }

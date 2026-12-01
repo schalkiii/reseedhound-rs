@@ -18,6 +18,21 @@ use sh_core::bencode::bdecode;
 use sh_core::bencode::BencodeRef;
 use sh_core::hash::sha1_hex;
 
+/// 按字节上限截取字符串前缀，保证不切断 UTF-8 字符（中文/emoji 种子名安全）。
+fn char_prefix(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = 0;
+    for (i, ch) in text.char_indices() {
+        if i + ch.len_utf8() > max_bytes {
+            break;
+        }
+        end = i + ch.len_utf8();
+    }
+    &text[..end]
+}
+
 /// 技术标签截断：命中则其后内容视为规格信息，不进搜索词。
 /// 与 Python _TECH_TAGS 正则语义一致（单词边界 + 大小写不敏感）。
 pub fn extract_search_terms(torrent_name: &str) -> String {
@@ -50,7 +65,7 @@ pub fn extract_search_terms(torrent_name: &str) -> String {
     let mut term = parts.join(" ").trim().to_string();
     if term.len() > 120 {
         // 对齐 Python [:120].rsplit(' ',1)[0]
-        let head = &term[..120.min(term.len())];
+        let head = char_prefix(&term, 120);
         term = match head.rfind(' ') {
             Some(i) => head[..i].to_string(),
             None => head.to_string(),
@@ -453,14 +468,14 @@ impl JackettClient {
                     tracing::debug!(
                         "Jackett 搜索 HTTP {}: {}",
                         r.status(),
-                        &query[..query.len().min(50)]
+                        char_prefix(query, 50)
                     );
                     return vec![];
                 }
                 Err(_) => {
                     tracing::debug!(
                         "Jackett 搜索错误: {} (attempt {})",
-                        &query[..query.len().min(50)],
+                        char_prefix(query, 50),
                         attempt + 1
                     );
                 }
@@ -496,7 +511,7 @@ impl JackettClient {
         if results.is_empty() {
             tracing::info!(
                 "  [Jackett] 搜索=0 条: {}",
-                &torrent_name[..torrent_name.len().min(40)]
+                char_prefix(torrent_name, 40)
             );
             return None;
         }
@@ -504,7 +519,7 @@ impl JackettClient {
         if matched.is_empty() {
             tracing::info!(
                 "  [Jackett] 尺寸匹配=0 条: {}",
-                &torrent_name[..torrent_name.len().min(40)]
+                char_prefix(torrent_name, 40)
             );
             return None;
         }
@@ -526,13 +541,13 @@ impl JackettClient {
                     if cached == target_pieces_hash {
                         tracing::info!(
                             "  [Jackett] 缓存命中(hash匹配)! {} -> {}",
-                            &torrent_name[..torrent_name.len().min(40)],
+                            char_prefix(torrent_name, 40),
                             result.indexer_name
                         );
                     } else {
                         tracing::debug!(
                             "  [Jackett] 缓存命中(跳过): {} -> {} 已记录不匹配",
-                            &torrent_name[..torrent_name.len().min(40)],
+                            char_prefix(torrent_name, 40),
                             result.indexer_name
                         );
                         continue;
@@ -572,7 +587,7 @@ impl JackettClient {
             self.stats.lock().await.downloaded_count += 1;
             tracing::info!(
                 "  [Jackett] *** pieces_hash 匹配! *** {} -> {}",
-                &torrent_name[..torrent_name.len().min(40)],
+                char_prefix(torrent_name, 40),
                 result.indexer_name
             );
             return Some((torrent_data, result));

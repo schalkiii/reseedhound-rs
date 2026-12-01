@@ -42,8 +42,10 @@ pub struct DownloaderConn {
 pub struct DownloaderClient {
     conn: DownloaderConn,
     http: reqwest::Client,
-    /// qB 会话 cookie（名, 值）：qB ≤4.x 为 `SID`，5.x 改名为 `QBT_SID_<端口>`
-    qb_session: Option<(String, String)>,
+    /// qB 会话 cookie（名, 值）：qB ≤4.x 为 `SID`，5.x 改名为 `QBT_SID_<端口>`。
+    /// 用同步 Mutex 只保护短小的读写，不跨 await 持有；客户端本身可并发使用
+    /// （对齐 Python 侧 20 路并发 add 的用法）。
+    qb_session: std::sync::Mutex<Option<(String, String)>>,
 }
 
 /// 下载结果：添加的任务 hash + 初始状态。
@@ -102,6 +104,23 @@ fn parse_qb_session<'a>(set_cookies: impl Iterator<Item = &'a str>) -> Option<(S
         .map(|(name, value)| (name.to_string(), value.to_string()))
 }
 
+/// qB `torrents/add` 的跳过校验与启停参数。
+///
+/// WebAPI 2.16（qB 5.3）把 `skip_checking` 改名为 `seedMode`，旧参数被**静默忽略**；
+/// 两个都发才能同时兼容 4.x/5.x。启动语义同理：`paused` 已废弃为 `stopped`，
+/// 且 qB 全局 `add_stopped_enabled=true` 时，只有显式传 false 才会真正开始做种。
+fn qb_add_toggle_fields(skip_hash_check: bool, auto_start: bool) -> Vec<(&'static str, &'static str)> {
+    let mut fields = Vec::with_capacity(4);
+    if skip_hash_check {
+        fields.push(("skip_checking", "true"));
+        fields.push(("seedMode", "true"));
+    }
+    let paused = if auto_start { "false" } else { "true" };
+    fields.push(("paused", paused));
+    fields.push(("stopped", paused));
+    fields
+}
+
 impl DownloaderClient {
     pub fn new(conn: DownloaderConn) -> Self {
         let http = reqwest::Client::builder()
@@ -112,7 +131,7 @@ impl DownloaderClient {
         Self {
             conn,
             http,
-            qb_session: None,
+            qb_session: std::sync::Mutex::new(None),
         }
     }
 
@@ -126,99 +145,131 @@ impl DownloaderClient {
     }
 
     /// qB 拉全量种子 info_hash（ torrents/info 全表）。
+    ///
+    /// 会话过期（服务端重启/超时）时先重登再重试一次——对齐 Python
+    /// `get_all_info_hashes` 的 `_reconnect()` 语义；否则会拿到空集合，
+    /// 导致本轮把已在下载器的种子全部重新 add 一遍。
     pub async fn qb_get_all_info_hashes(&self) -> Result<HashSet<String>, EngineError> {
         let url = format!("{}/api/v2/torrents/info", self.base_url());
-        let mut req = self.http.get(&url);
-        if let Some((name, value)) = self.qb_auth() {
-            req = req.header(name, value);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|_| EngineError::DownloaderConnect)?;
-        let arr: Value = resp
-            .json()
-            .await
-            .map_err(|_| EngineError::DownloaderConnect)?;
-        let mut set = HashSet::new();
-        if let Some(items) = arr.as_array() {
-            for item in items {
-                if let Some(h) = item.get("hash").and_then(|v| v.as_str()) {
-                    set.insert(h.to_lowercase());
+        for attempt in 0..2 {
+            if self.qb_auth().is_none() && self.qb_login().await.is_err() {
+                return Err(EngineError::DownloaderConnect);
+            }
+            let mut req = self.http.get(&url).timeout(std::time::Duration::from_secs(120));
+            if let Some((name, value)) = self.qb_auth() {
+                req = req.header(name, value);
+            }
+            match req.send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let arr: Value = resp
+                        .json()
+                        .await
+                        .map_err(|_| EngineError::DownloaderConnect)?;
+                    let mut set = HashSet::new();
+                    if let Some(items) = arr.as_array() {
+                        for item in items {
+                            if let Some(h) = item.get("hash").and_then(|v| v.as_str()) {
+                                set.insert(h.to_lowercase());
+                            }
+                        }
+                    }
+                    return Ok(set);
+                }
+                Ok(resp) => {
+                    tracing::warn!(
+                        "获取 qB 种子列表失败: HTTP {}，重新登录后重试",
+                        resp.status()
+                    );
+                    self.invalidate_qb_session();
+                }
+                Err(e) => {
+                    tracing::warn!("获取 qB 种子列表失败: {e}，重新登录后重试");
+                    self.invalidate_qb_session();
                 }
             }
+            if attempt == 1 || self.qb_login().await.is_err() {
+                return Err(EngineError::DownloaderConnect);
+            }
         }
-        Ok(set)
+        Err(EngineError::DownloaderConnect)
     }
 
-    /// 以字节流添加种子（qB multipart / TR metainfo base64），带 info_hash 幂等检查。
+    /// 以字节流添加种子（qB multipart / TR metainfo base64）。
     /// save_path：辅种种子落盘目录（源种子 save_path；None = 下载器默认目录）。
     pub async fn add_torrent_bytes(
-        &mut self,
+        &self,
         torrent_bytes: &[u8],
         skip_hash_check: bool,
         auto_start: bool,
         tag: Option<&str>,
-        info_hash: &str,
         save_path: Option<&str>,
     ) -> AddOutcome {
         match self.conn.kind {
             DownloaderKind::Qbittorrent => {
-                // 幂等：已存在 -> Duplicate（不算新增成功）
-                if let Some(state) = self.qb_torrent_status(info_hash).await {
-                    if state == "pausedUP" || state == "stoppedUP" || state == "uploading" {
-                        return AddOutcome::Duplicate;
-                    }
-                }
-                if self.qb_session.is_none() && self.qb_login().await.is_err() {
+                // 不做前置 info 查询：阶段3 已用 qb_info_hashes 整表去重，
+                // 这里直接 add；目标已存在时 qB 返回 409 → Duplicate。
+                // （对齐 Python add_torrent：不为每颗种子多打一次 torrents/info）
+                if self.qb_auth().is_none() && self.qb_login().await.is_err() {
                     return AddOutcome::Failed;
                 }
                 let url = format!("{}/api/v2/torrents/add", self.base_url());
-                let mut form = reqwest::multipart::Form::new().part(
-                    "torrents",
-                    reqwest::multipart::Part::bytes(torrent_bytes.to_vec())
-                        .file_name("reseed.torrent"),
-                );
-                if skip_hash_check {
-                    form = form.text("skip_checking", "true");
-                }
-                if !auto_start {
-                    form = form.text("paused", "true");
-                }
-                if let Some(tag) = tag {
-                    if !tag.is_empty() {
-                        form = form.text("tags", tag.to_string());
+                for attempt in 0..2 {
+                    let mut form = reqwest::multipart::Form::new().part(
+                        "torrents",
+                        reqwest::multipart::Part::bytes(torrent_bytes.to_vec())
+                            .file_name("reseed.torrent"),
+                    );
+                    for (key, value) in qb_add_toggle_fields(skip_hash_check, auto_start) {
+                        form = form.text(key, value);
                     }
-                }
-                if let Some(path) = save_path {
-                    if !path.is_empty() {
-                        form = form.text("savepath", path.to_string());
-                    }
-                }
-                let mut req = self.http.post(&url).multipart(form);
-                if let Some((name, value)) = self.qb_auth() {
-                    req = req.header(name, value);
-                }
-                match req.send().await {
-                    Ok(r) => {
-                        let status = r.status();
-                        // 409 Conflict = 目标已存在（qB 5.3.0 实测），归 Duplicate
-                        if status == reqwest::StatusCode::CONFLICT {
-                            return AddOutcome::Duplicate;
+                    if let Some(tag) = tag {
+                        if !tag.is_empty() {
+                            form = form.text("tags", tag.to_string());
                         }
-                        let body = r.text().await.unwrap_or_default();
-                        if is_qb_add_success(status, &body) {
-                            AddOutcome::Success
-                        } else {
+                    }
+                    if let Some(path) = save_path {
+                        if !path.is_empty() {
+                            form = form.text("savepath", path.to_string());
+                        }
+                    }
+                    let mut req = self.http.post(&url).multipart(form);
+                    if let Some((name, value)) = self.qb_auth() {
+                        req = req.header(name, value);
+                    }
+                    match req.send().await {
+                        Ok(r) => {
+                            let status = r.status();
+                            // 409 Conflict = 目标已存在（qB 5.3.0 实测），归 Duplicate
+                            if status == reqwest::StatusCode::CONFLICT {
+                                return AddOutcome::Duplicate;
+                            }
+                            if matches!(
+                                status,
+                                reqwest::StatusCode::UNAUTHORIZED
+                                    | reqwest::StatusCode::FORBIDDEN
+                            ) && attempt == 0
+                            {
+                                // 会话过期：重登后重试一次（对齐 qbittorrent-api 行为）
+                                self.invalidate_qb_session();
+                                if self.qb_login().await.is_err() {
+                                    return AddOutcome::Failed;
+                                }
+                                continue;
+                            }
+                            let body = r.text().await.unwrap_or_default();
+                            if is_qb_add_success(status, &body) {
+                                return AddOutcome::Success;
+                            }
                             tracing::debug!(
                                 "qB add 未受理: HTTP {status}, body={:.120}",
                                 body.trim()
                             );
-                            AddOutcome::Failed
+                            return AddOutcome::Failed;
                         }
+                        Err(_) => return AddOutcome::Failed,
                     }
-                    Err(_) => AddOutcome::Failed,
                 }
+                AddOutcome::Failed
             }
             DownloaderKind::Transmission => {
                 use base64::Engine;
@@ -261,7 +312,7 @@ impl DownloaderClient {
     }
 
     /// qB 登录（SID cookie）。
-    pub async fn qb_login(&mut self) -> Result<(), EngineError> {
+    pub async fn qb_login(&self) -> Result<(), EngineError> {
         let url = format!("{}/api/v2/auth/login", self.base_url());
         let params = [
             ("username", self.conn.username.as_str()),
@@ -286,29 +337,38 @@ impl DownloaderClient {
         );
         match session {
             Some(s) => {
-                self.qb_session = Some(s);
+                if let Ok(mut guard) = self.qb_session.lock() {
+                    *guard = Some(s);
+                }
                 Ok(())
             }
             None => Err(EngineError::DownloaderConnect),
         }
     }
 
+    fn invalidate_qb_session(&self) {
+        if let Ok(mut guard) = self.qb_session.lock() {
+            *guard = None;
+        }
+    }
+
     /// qB 鉴权头：`Cookie: <会话名>=<值>`（4.x / 5.x 通用写法）。
     fn qb_auth(&self) -> Option<(reqwest::header::HeaderName, reqwest::header::HeaderValue)> {
-        let (name, value) = self.qb_session.as_ref()?;
+        let guard = self.qb_session.lock().ok()?;
+        let (name, value) = guard.as_ref()?;
         let header = reqwest::header::HeaderValue::from_str(&format!("{name}={value}")).ok()?;
         Some((reqwest::header::COOKIE, header))
     }
 
     /// qB 添加种子：文件路径形式（skip_checking 即 Python skip_hash_check / seedMode）。
     pub async fn qb_add_torrent_file(
-        &mut self,
+        &self,
         torrent_path: &str,
         skip_hash_check: bool,
         auto_start: bool,
         tag: Option<&str>,
     ) -> Result<AddResult, EngineError> {
-        if self.qb_session.is_none() {
+        if self.qb_auth().is_none() {
             self.qb_login().await?;
         }
         let url = format!("{}/api/v2/torrents/add", self.base_url());
@@ -326,11 +386,8 @@ impl DownloaderClient {
                     .unwrap_or_else(|| "t.torrent".into()),
             ),
         );
-        if skip_hash_check {
-            form = form.text("skip_checking", "true");
-        }
-        if !auto_start {
-            form = form.text("paused", "true");
+        for (key, value) in qb_add_toggle_fields(skip_hash_check, auto_start) {
+            form = form.text(key, value);
         }
         if let Some(tag) = tag {
             if !tag.is_empty() {
@@ -359,38 +416,59 @@ impl DownloaderClient {
 
     /// qB 查询种子状态（pausedUP = 做种完成）。
     pub async fn qb_torrent_status(&self, info_hash: &str) -> Option<String> {
-        let url = format!("{}/api/v2/torrents/info", self.base_url());
-        let mut req = self.http.get(&url).query(&[("hashes", info_hash)]);
-        if let Some((name, value)) = self.qb_auth() {
-            req = req.header(name, value);
-        }
-        let resp = req.send().await.ok()?;
-        let arr: Value = resp.json().await.ok()?;
-        arr.as_array()?
-            .first()?
-            .get("state")?
-            .as_str()
-            .map(|s| s.to_string())
+        self.qb_torrent_info(info_hash)
+            .await
+            .map(|(_, state)| state)
     }
 
     /// qB 查询种子保存路径与状态（源种子状态前置检查 + save_path 传递用）。
     /// 对齐 Python get_torrent_info：返回 (save_path, state)，种子不存在返回 None。
     pub async fn qb_torrent_info(&self, info_hash: &str) -> Option<(String, String)> {
         let url = format!("{}/api/v2/torrents/info", self.base_url());
-        let mut req = self.http.get(&url).query(&[("hashes", info_hash)]);
+        for attempt in 0..2 {
+            if self.qb_auth().is_none() && self.qb_login().await.is_err() {
+                return None;
+            }
+            let mut req = self.http.get(&url).query(&[("hashes", info_hash)]);
+            if let Some((name, value)) = self.qb_auth() {
+                req = req.header(name, value);
+            }
+            let resp = req.send().await.ok()?;
+            if matches!(
+                resp.status(),
+                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+            ) && attempt == 0
+            {
+                self.invalidate_qb_session();
+                continue;
+            }
+            let arr: Value = resp.json().await.ok()?;
+            let t = arr.as_array()?.first()?;
+            let save_path = t
+                .get("save_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let state = t.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            return Some((save_path, state));
+        }
+        None
+    }
+
+    /// qB 恢复（开始）种子：`torrents/resume`。对齐 Python `resume_torrent`。
+    pub async fn qb_resume(&self, info_hash: &str) -> bool {
+        if self.qb_auth().is_none() && self.qb_login().await.is_err() {
+            return false;
+        }
+        let url = format!("{}/api/v2/torrents/resume", self.base_url());
+        let mut req = self.http.post(&url).form(&[("hashes", info_hash)]);
         if let Some((name, value)) = self.qb_auth() {
             req = req.header(name, value);
         }
-        let resp = req.send().await.ok()?;
-        let arr: Value = resp.json().await.ok()?;
-        let t = arr.as_array()?.first()?;
-        let save_path = t
-            .get("save_path")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let state = t.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        Some((save_path, state))
+        match req.send().await {
+            Ok(r) => r.status().is_success(),
+            Err(_) => false,
+        }
     }
 
     /// TR：torrent-add（paused = !auto_start）。
@@ -457,7 +535,7 @@ impl DownloaderClient {
 
     /// 统一入口：按类型分派。
     pub async fn add_torrent_file(
-        &mut self,
+        &self,
         torrent_path: &str,
         skip_hash_check: bool,
         auto_start: bool,
@@ -541,5 +619,23 @@ mod tests {
 
         // 无会话 cookie（登录失败）→ None
         assert_eq!(parse_qb_session(["foo=bar"].into_iter()), None);
+    }
+
+    #[test]
+    fn qb_add_toggle_writes_legacy_and_new_fields() {
+        // qB 5.3：seedMode / stopped 是新名，skip_checking / paused 是旧名，
+        // 必须双写才能同时兼容 4.x 与 5.x（对齐 qbittorrent-api）。
+        let fields = qb_add_toggle_fields(true, true);
+        assert!(fields.contains(&("skip_checking", "true")));
+        assert!(fields.contains(&("seedMode", "true")));
+        assert!(fields.contains(&("paused", "false")));
+        assert!(fields.contains(&("stopped", "false")));
+
+        // 不跳过校验、不自动开始
+        let fields = qb_add_toggle_fields(false, false);
+        assert!(!fields.iter().any(|(k, _)| *k == "skip_checking"));
+        assert!(!fields.iter().any(|(k, _)| *k == "seedMode"));
+        assert!(fields.contains(&("paused", "true")));
+        assert!(fields.contains(&("stopped", "true")));
     }
 }

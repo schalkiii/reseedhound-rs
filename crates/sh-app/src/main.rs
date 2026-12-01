@@ -116,23 +116,25 @@ impl Render for RootView {
 }
 
 fn main() {
-    install_panic_hook();
-
     // 双击运行时工作目录是 exe 所在目录，统一锚定到 exe 旁的 config.yaml / sites.yaml。
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let _ = std::env::set_current_dir(&exe_dir);
-    // GUI 常驻运行：日志写文件（logs/reseed.log，随工作目录锚定 exe 旁），
-    // keep_runs=0 不裁剪，远期清理由 weekly-report --clean 负责。
-    // windows_subsystem 下控制台不可见，控制台层保留（RDP 调试时重定向可见）。
-    sh_core::log_setup::setup_logging("INFO", "logs/reseed.log", 0);
+    // panic 钩子写 logs/panic.log，必须在锚定工作目录之后安装
+    install_panic_hook();
     let config_path = exe_dir.join("config.yaml");
     let sites_path = exe_dir.join("sites.yaml");
     let config_path_str = config_path.to_string_lossy().into_owned();
     let sites_path_str = sites_path.to_string_lossy().into_owned();
     let store = Arc::new(ConfigStore::new(&config_path, &sites_path));
+    // 日志级别/文件读配置（缺配置时退回 INFO + logs/reseed.log）；
+    // keep_runs=0 不裁剪，远期清理由 weekly-report --clean 负责。
+    let (log_level, log_file) = store
+        .load_log_form()
+        .unwrap_or_else(|_| ("INFO".to_string(), "logs/reseed.log".to_string()));
+    sh_core::log_setup::setup_logging(&log_level, &log_file, 0);
 
     // 共享状态 + 控制 channel
     let state = Arc::new(Mutex::new(RunState::default()));
@@ -141,7 +143,8 @@ fn main() {
     // 面板，并从进度行解析阶段 1/2/3 百分比（日志即数据源，显示口径一致）。
     {
         let st = state.clone();
-        std::thread::spawn(move || follow_log_file("logs/reseed.log", &st));
+        let follow_path = log_file.clone();
+        std::thread::spawn(move || follow_log_file(&follow_path, &st));
     }
     let (stop_tx, _stop_rx) = tokio::sync::watch::channel(false);
     let (trigger_tx, trigger_rx) = tokio::sync::mpsc::channel::<()>(1);

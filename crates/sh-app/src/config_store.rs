@@ -256,6 +256,31 @@ fn upsert_site_field(content: &str, name: &str, field: &str, value: &str) -> Str
     lines.join("\n") + "\n"
 }
 
+/// 删除指定站点的某个字段行（GUI 清空 api_url 时用；字段不存在则原样返回）。
+fn remove_site_field(content: &str, name: &str, field: &str) -> String {
+    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+    let field_prefix = format!("{field}:");
+    let Some(start) = lines.iter().position(|line| {
+        line.trim_start()
+            .strip_prefix("- name:")
+            .map(|rest| rest.trim().trim_matches('"').trim_matches('\'').trim() == name)
+            .unwrap_or(false)
+    }) else {
+        return content.to_string();
+    };
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| line.trim_start().starts_with("- name:"))
+        .map(|(i, _)| i)
+        .unwrap_or(lines.len());
+    if let Some(i) = (start + 1..end).find(|&i| lines[i].trim_start().starts_with(&field_prefix)) {
+        lines.remove(i);
+    }
+    lines.join("\n") + "\n"
+}
+
 /// 追加新站点到文件末尾（或 sites: 块末尾）。
 fn append_site(content: &str, name: &str, url: &str, passkey: &str, enabled: bool) -> String {
     let suffix = if enabled { "true" } else { "false" };
@@ -586,6 +611,9 @@ impl ConfigStore {
             next = upsert_site_field(&next, &site.name, "enabled", flag);
             if !site.api_url.is_empty() {
                 next = upsert_site_field(&next, &site.name, "api_url", &yaml_scalar(&site.api_url));
+            } else {
+                // 清空输入框 = 删除该字段，否则空字符串会被当成 api_url 使用
+                next = remove_site_field(&next, &site.name, "api_url");
             }
         }
         // 移除 GUI 列表中已删除的条目

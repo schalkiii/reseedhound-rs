@@ -38,7 +38,6 @@ cbc = "0.1"
 md-5 = "0.10"
 base64 = "0.22"
 quick-xml = "0.36"
-rand = "0.8"
 
 [profile.release]
 lto = "thin"
