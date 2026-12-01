@@ -34,6 +34,13 @@ GUI 覆盖 CLI 全部功能：仪表盘可触发立即辅种 / 同步 Cookie / �
 - 命名与结构遵循：描述性命名、集中参数管理、精确类型、拒绝冗余（对齐用户 RTL 代码规范）
 - 文档在 `docs/`：RUST-PLAN（里程碑，已收口）、AUDIT（审计记录）、AUDIT-REPORT-2026-12-02（最新一轮 + 配置差异核实）、REALRUN-2026-12-02（真实配置辅种记录与排查）、BENCHMARK、GUI-FIX、CONFIG-FIX（配置读写/qB 5.x 实机修复）、PERF（日志实测性能评估）、CROSS-AUDIT（Python↔Rust 交叉审计）、PYTHON-INDEX；根 README.md 面向用户
 
+## 运维红线
+
+- `deploy/data/cache.db` 是长期资产（`reseed_history` 是辅种主防线），禁止用空库或测试库覆盖；任何合并/清理前先核对 `reseed_history` 条目数，千级以上才是真实历史。
+- 只用 `config.yaml` 里 `downloader.torrent_dir` 指向的 qB 5.3.0 运行实例；`qBittorrent_4.6.7_portable` 是历史备份，不碰。
+- 真实站点验证克制：PT 站解封前不做真实站点验证；麒麟只做单站点、小批量；本地基准用 `--dry-run --site __none__`，不发站点请求。
+- 提交门禁：commit 前必须 `cargo test --workspace` + `cargo clippy --workspace --all-targets` 全绿；push 钩子在本机 WSL 下会忽略 `CARGO_TARGET_DIR` 并写满 D 盘，只有本地等效门禁已通过时才可 `git push --no-verify`，并在汇报里写明理由。
+
 ## 当前状态与下一步
 
 - 全部功能移植完成（三轮审计：轮二修 6 项缺陷、轮三补文件日志/weekly-report/SEEDHOUND_MODE/reseed 自动升级；GUI 轮：修 Tab 切换/布局/退出残留，补齐 CLI 功能 GUI 覆盖；审美轮：全 GUI 去模板味重做——石墨色板/下划线 Tab/滑块开关/无框卡片/等宽数据条；审计四轮（AUDIT-REPORT-2026-11-17）：credential_failures 回填/ --site missing 告警 / qb_info_hashes 增量去重 / save_path 传递 / README 补齐；配置实机轮（CONFIG-FIX-2026-11-17）：数值标量显示/写回引号/站点补行缩进/qB 5.x 会话 cookie/CookieCloud 口令派生与 fixed-IV/退出不阻塞/遮罩输入投影/panic 日志）；交互轮（2026-11-17 晚）：设置站点页搜索筛选 + 单行紧凑表格、仪表盘「本轮站点范围」多选（GUI 版 --site，一轮后自动恢复全部）、启动窗口按主屏居中、日志自动滚底、辅种中「终止本轮」（批次边界收尾）、add 失败显式日志、阶段1/2/3 进度日志、qB add 返回值语义对齐 Python（5.2+ JSON 计数/409）、文件级解析缓存（file_cache：path+mtime+size 命中跳过解析，实测热路径 50.9s→1.5s），每站每轮下载上限（默认 50 超限熔断）、GUI 实时日志跟随+阶段进度条、「死站检测」更名，96/96 测试，clippy 0 警告

@@ -7,7 +7,7 @@
 - 测试：`cargo test --workspace` 96 个用例全绿（sh-core 37、sh-engine 41、sh-app 18）；`cargo clippy --workspace --all-targets` 0 警告。
 - 文档：`docs/` 下 9 份历史文档，覆盖移植计划、审计、性能、配置修复、Python↔Rust 交叉审计；根 `README.md` 面向使用者。
 - 运行方式：CLI 子命令 `reseed` / `schedule` / `sync-cookies` / `check-dead` / `weekly-report` / `gui`；GUI 覆盖 CLI 全部功能。
-- 对照基线：Python 版真实路径为 `D:\workspace\SeedHound`（AGENTS.md 里写的 `D:/workspace/ReseedHound/ReseedHound` 是错的）。
+- 对照基线：Python 版真实路径为 `D:\workspace\SeedHound`（AGENTS.md 早期写的旧路径已纠正）。
 
 ## 二、问题清单
 
