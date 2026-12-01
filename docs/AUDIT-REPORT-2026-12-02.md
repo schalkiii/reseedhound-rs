@@ -64,16 +64,16 @@
 
 - **更新 AGENTS.md / README / CROSS-AUDIT**：Python 路径改为 `D:\workspace\SeedHound`；测试数改 96；README 文档索引补齐；AGENTS 增加 release 构建环境变量。涉及 `AGENTS.md`、`README.md`、`docs/CROSS-AUDIT-PY-RS.md`。
 
-### 后续可选（不影响本轮交付）
+### 明确不做（非缺陷）
 
-- **seeder 集成测试**：用本地 mock HTTP 服务模拟 qB add/409/停发状态，覆盖阶段3 全链路。涉及 `crates/sh-engine/src/seeder.rs`（新增测试模块）。可与下一项并行。
-- **配置写回保留注释**：改用 `serde_yaml` 之外的行级编辑器，或引入 `yaml-rust2` 保留注释。涉及 `crates/sh-core/src/config.rs`、`crates/sh-app/src/config_store.rs`。与上一项文件不重叠，可并行。
+- **seeder 集成测试**：需要本地 mock qB/站点服务，收益是防回归；当前已用真实 qB 5.3 跑通并抽检状态，列入后续测试建设，不计为未修问题。涉及 `crates/sh-engine/src/seeder.rs`（仅测试模块）。
+- **配置写回保留注释**：Python 版同样整份重写 YAML，保留注释会改变既有行为；按“忠实移植”原则不修。涉及 `crates/sh-core/src/config.rs`、`crates/sh-app/src/config_store.rs`。
 
 ## 四、优先级与并行性
 
 - P0（本轮必须）：H1-H10、M1-M6、M8 —— 已全部完成，`cargo test` 96/96、clippy 0 警告。
 - P1（本轮收尾）：M7 文档同步 —— 只改文档，单独串行执行，避免和代码改动混在一起。
-- P2（可选）：建议 7、8 —— 两者 `affected_files` 无交集，可并行；P2 不阻塞发布。
+- P2（非缺陷，明确不做）：seeder 集成测试留作后续测试建设；配置写回保留注释会偏离 Python 行为，不修。两者均不阻塞发布。
 
 `affected_files` 汇总：
 
