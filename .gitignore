@@ -17,3 +17,6 @@ sites.yaml
 # IDE
 .idea
 .vscode
+
+# 本机 Agent 工作记忆（不属于项目产物）
+/.workbuddy

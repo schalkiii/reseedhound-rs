@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # 固定工具链版本：本机与 CI 同版本，避免「本机能过、CI 挂」。
+  # 升级步骤：改这里 → 本地 rustup install → cargo fmt --all → 跑测试 → 提交。
+  RUSTUP_TOOLCHAIN: "1.100.0"
+
+# 说明：Windows runner 用默认的 msvc 主机三元组；本机因 coreutils 的 link.exe
+# 抢占 PATH，实际用 stable-x86_64-pc-windows-gnu 构建，两者版本一致即可。
+
+jobs:
+  fmt:
+    name: 格式检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装固定工具链
+        run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy --no-self-update
+      - run: cargo fmt --all -- --check
+
+  linux:
+    name: 核心测试（Linux）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装固定工具链
+        run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy --no-self-update
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      # GUI 依赖 gpui（仅 Windows），Linux 上只验证与平台无关的三个 crate
+      - run: cargo test --locked -p sh-core -p sh-engine -p sh-cli
+      - run: cargo clippy --locked -p sh-core -p sh-engine -p sh-cli --all-targets -- -D warnings
+
+  windows:
+    name: 全量测试 + release 构建（Windows）
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装固定工具链
+        run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal --component rustfmt --component clippy --no-self-update
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+      # gpui 在非 debug 构建下由 build.rs 调 fxc.exe 预编译 HLSL；
+      # Windows SDK 的 fxc 不在 PATH 上，必须显式导出 GPUI_FXC_PATH。
+      - name: 定位 fxc.exe 并导出 GPUI_FXC_PATH
+        shell: pwsh
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $fxc = Get-ChildItem -LiteralPath $kits -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\fxc.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (-not $fxc) { throw "未找到 fxc.exe：Windows SDK 不完整" }
+          "GPUI_FXC_PATH=$fxc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "GPUI_FXC_PATH=$fxc"
+      - run: cargo test --locked --workspace
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo build --locked --release --workspace
