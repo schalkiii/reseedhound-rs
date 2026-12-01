@@ -71,12 +71,11 @@ impl TorrentCache {
             CREATE INDEX IF NOT EXISTS idx_dead_first ON dead_torrents(first_dead_at);",
         )?;
         // 唯一索引首次升级：先去重（对齐 Python 首次升级逻辑）
-        let exists: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='uq_reseed_history'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )? > 0;
+        let exists: bool = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='uq_reseed_history'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )? > 0;
         if !exists {
             conn.execute_batch(
                 "DELETE FROM reseed_history WHERE id NOT IN (
@@ -107,12 +106,7 @@ impl TorrentCache {
                 })?
                 .filter_map(|r| r.ok())
                 .collect();
-            uncached.extend(
-                batch
-                    .iter()
-                    .filter(|h| !cached.contains(*h))
-                    .cloned(),
-            );
+            uncached.extend(batch.iter().filter(|h| !cached.contains(*h)).cloned());
         }
         Ok(uncached)
     }
@@ -175,15 +169,24 @@ impl TorrentCache {
                 },
             )?;
             for row in rows {
-                let (path, mtime, size, info_hash, pieces_hash, file_name, torrent_name,
-                    total_size, announce, announce_list) = row?;
+                let (
+                    path,
+                    mtime,
+                    size,
+                    info_hash,
+                    pieces_hash,
+                    file_name,
+                    torrent_name,
+                    total_size,
+                    announce,
+                    announce_list,
+                ) = row?;
                 // 文件身份校验：mtime/size 任一不符即视为未命中（文件被替换过）
                 if identity.get(path.as_str()) != Some(&(mtime, size)) {
                     continue;
                 }
-                let announce_list = announce_list.and_then(|s| {
-                    serde_json::from_str::<Vec<String>>(&s).ok()
-                });
+                let announce_list =
+                    announce_list.and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok());
                 out.insert(
                     path,
                     TorrentInfo {
@@ -309,8 +312,7 @@ impl TorrentCache {
 
     pub fn get_stats(&self) -> anyhow::Result<(i64, i64)> {
         let conn = self.conn.lock().unwrap();
-        let cached: i64 =
-            conn.query_row("SELECT COUNT(*) FROM pieces_cache", [], |r| r.get(0))?;
+        let cached: i64 = conn.query_row("SELECT COUNT(*) FROM pieces_cache", [], |r| r.get(0))?;
         let reseeded: i64 =
             conn.query_row("SELECT COUNT(*) FROM reseed_history", [], |r| r.get(0))?;
         Ok((cached, reseeded))
@@ -405,7 +407,7 @@ mod tests {
         let cache = TorrentCache::open(&db).unwrap();
         cache.record_dead("s", 1).unwrap();
         cache.record_dead("s", 1).unwrap(); // upsert 不重复
-        // 刚写入的记录不满 15 天，不入 persistent 集合
+                                            // 刚写入的记录不满 15 天，不入 persistent 集合
         let persistent = cache.load_persistent_dead(15.0).unwrap();
         assert!(persistent.is_empty());
         cache.clear_dead_if_alive("s", 1).unwrap();

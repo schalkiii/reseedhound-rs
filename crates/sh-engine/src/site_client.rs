@@ -395,15 +395,18 @@ impl SiteClient {
     /// （实测 1ptba：无 cookie 403、带 cookie 200）。
     fn site_cookie_for(&self, url: &str) -> Option<String> {
         let host = url::Url::parse(url).ok()?.host_str()?.to_string();
-        self.config.site_cookies.iter().find_map(|(site_url, cookie)| {
-            let site_url = url::Url::parse(site_url).ok()?;
-            let site_host = site_url.host_str()?;
-            if site_host == host {
-                Some(cookie.clone())
-            } else {
-                None
-            }
-        })
+        self.config
+            .site_cookies
+            .iter()
+            .find_map(|(site_url, cookie)| {
+                let site_url = url::Url::parse(site_url).ok()?;
+                let site_host = site_url.host_str()?;
+                if site_host == host {
+                    Some(cookie.clone())
+                } else {
+                    None
+                }
+            })
     }
 
     /// 检测到限流后放大该 host 的 backoff（对齐 Python：limit_delay / host_interval）。
@@ -717,11 +720,16 @@ mod tests {
         );
         let client = SiteClient::new(cfg, Arc::new(DeadTorrentCache::new())).unwrap();
         assert_eq!(
-            client.site_cookie_for("https://1ptba.com/api/pieces-hash").as_deref(),
+            client
+                .site_cookie_for("https://1ptba.com/api/pieces-hash")
+                .as_deref(),
             Some("c_secure_uid=abc; c_secure_pass=def")
         );
         // 子域 / 其他站不误配
-        assert_eq!(client.site_cookie_for("https://api.piggo.me/api/pieces-hash"), None);
+        assert_eq!(
+            client.site_cookie_for("https://api.piggo.me/api/pieces-hash"),
+            None
+        );
     }
 
     #[test]

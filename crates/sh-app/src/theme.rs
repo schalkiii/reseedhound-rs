@@ -60,7 +60,12 @@ pub const BLUE: Rgba = c(0x6a9bd8);
 // ---------- 派生 ----------
 
 /// 次要按钮 hover
-pub const BTN_GHOST_HOVER: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.08 };
+pub const BTN_GHOST_HOVER: Rgba = Rgba {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 0.08,
+};
 
 /// 禁用
 pub const DISABLED: Rgba = c(0x3b3e44);
@@ -69,7 +74,12 @@ pub const DISABLED: Rgba = c(0x3b3e44);
 pub const TEXT_ON_PRIMARY: Rgba = c(0xf2f5f9);
 
 /// 全透明（非激活 Tab 下划线占位，保持基线对齐）
-pub const TRANSPARENT: Rgba = Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+pub const TRANSPARENT: Rgba = Rgba {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 0.0,
+};
 
 // ---------- 状态灯（站点明细，返回字符为空——用色点绘制） ----------
 

@@ -204,16 +204,48 @@ pub struct SitesFile {
 
 fn known_keys(section: &str) -> Option<&'static [&'static str]> {
     Some(match section {
-        "global" => &["concurrency", "batch_size", "api_timeout", "download_timeout",
-            "download_interval", "retry_count", "retry_delay", "mode",
-            "download_limit_per_site"],
+        "global" => &[
+            "concurrency",
+            "batch_size",
+            "api_timeout",
+            "download_timeout",
+            "download_interval",
+            "retry_count",
+            "retry_delay",
+            "mode",
+            "download_limit_per_site",
+        ],
         "db" => &["path"],
         "log" => &["level", "file"],
-        "scheduler" => &["enabled", "interval_minutes", "startup_delay", "run_on_start"],
-        "downloader" => &["type", "host", "port", "username", "password", "torrent_dir",
-            "skip_hash_check", "auto_start", "tag", "source", "destination"],
-        "jackett" => &["enabled", "url", "api_key", "concurrency", "search_interval",
-            "timeout", "retry_count", "retry_delay"],
+        "scheduler" => &[
+            "enabled",
+            "interval_minutes",
+            "startup_delay",
+            "run_on_start",
+        ],
+        "downloader" => &[
+            "type",
+            "host",
+            "port",
+            "username",
+            "password",
+            "torrent_dir",
+            "skip_hash_check",
+            "auto_start",
+            "tag",
+            "source",
+            "destination",
+        ],
+        "jackett" => &[
+            "enabled",
+            "url",
+            "api_key",
+            "concurrency",
+            "search_interval",
+            "timeout",
+            "retry_count",
+            "retry_delay",
+        ],
         "cookiecloud" => &["enabled", "enable", "url", "uuid", "password"],
         "hdarea" => &["request_interval", "concurrency"],
         "savept" => &["url", "timeout"],
@@ -224,8 +256,17 @@ fn known_keys(section: &str) -> Option<&'static [&'static str]> {
 }
 
 const KNOWN_SITE_KEYS: &[&str] = &[
-    "name", "url", "api_url", "passkey", "api_type", "api_key",
-    "enabled", "enable", "cookie", "cookies", "download_interval",
+    "name",
+    "url",
+    "api_url",
+    "passkey",
+    "api_type",
+    "api_key",
+    "enabled",
+    "enable",
+    "cookie",
+    "cookies",
+    "download_interval",
 ];
 
 fn collect_unknown_fields(value: &serde_yaml::Value, unknown: &mut BTreeSet<String>) {
@@ -339,10 +380,7 @@ impl Config {
         if path.is_absolute() {
             raw.to_string()
         } else {
-            self.base_dir
-                .join(path)
-                .to_string_lossy()
-                .into_owned()
+            self.base_dir.join(path).to_string_lossy().into_owned()
         }
     }
 
@@ -359,25 +397,39 @@ impl Config {
     }
 
     pub fn concurrency(&self) -> usize {
-        self.global().concurrency.unwrap_or(defaults::GLOBAL_CONCURRENCY)
+        self.global()
+            .concurrency
+            .unwrap_or(defaults::GLOBAL_CONCURRENCY)
     }
     pub fn batch_size(&self) -> usize {
-        self.global().batch_size.unwrap_or(defaults::GLOBAL_BATCH_SIZE)
+        self.global()
+            .batch_size
+            .unwrap_or(defaults::GLOBAL_BATCH_SIZE)
     }
     pub fn api_timeout(&self) -> f64 {
-        self.global().api_timeout.unwrap_or(defaults::GLOBAL_API_TIMEOUT)
+        self.global()
+            .api_timeout
+            .unwrap_or(defaults::GLOBAL_API_TIMEOUT)
     }
     pub fn download_timeout(&self) -> f64 {
-        self.global().download_timeout.unwrap_or(defaults::GLOBAL_DOWNLOAD_TIMEOUT)
+        self.global()
+            .download_timeout
+            .unwrap_or(defaults::GLOBAL_DOWNLOAD_TIMEOUT)
     }
     pub fn download_interval(&self) -> f64 {
-        self.global().download_interval.unwrap_or(defaults::GLOBAL_DOWNLOAD_INTERVAL)
+        self.global()
+            .download_interval
+            .unwrap_or(defaults::GLOBAL_DOWNLOAD_INTERVAL)
     }
     pub fn retry_count(&self) -> u32 {
-        self.global().retry_count.unwrap_or(defaults::GLOBAL_RETRY_COUNT)
+        self.global()
+            .retry_count
+            .unwrap_or(defaults::GLOBAL_RETRY_COUNT)
     }
     pub fn retry_delay(&self) -> f64 {
-        self.global().retry_delay.unwrap_or(defaults::GLOBAL_RETRY_DELAY)
+        self.global()
+            .retry_delay
+            .unwrap_or(defaults::GLOBAL_RETRY_DELAY)
     }
     pub fn operation_mode(&self) -> String {
         self.global()
@@ -600,8 +652,7 @@ impl Config {
         if let Some(enable) = cc.and_then(|c| c.enable) {
             return enable;
         }
-        cc.and_then(|c| c.enabled)
-            .unwrap_or(defaults::CC_ENABLED)
+        cc.and_then(|c| c.enabled).unwrap_or(defaults::CC_ENABLED)
     }
     pub fn cookiecloud_url(&self) -> String {
         self.file
@@ -735,8 +786,10 @@ fn load_yaml(path: &Path) -> anyhow::Result<serde_yaml::Value> {
 /// 2. enable 优先于 enabled；都缺省时默认启用
 fn filter_enabled_sites(all: Vec<SiteEntry>) -> Vec<SiteEntry> {
     all.into_iter()
-        .filter(|s| s.passkey.as_deref().is_some_and(|p| !p.is_empty())
-            || s.api_key.as_deref().is_some_and(|k| !k.is_empty()))
+        .filter(|s| {
+            s.passkey.as_deref().is_some_and(|p| !p.is_empty())
+                || s.api_key.as_deref().is_some_and(|k| !k.is_empty())
+        })
         .filter(|s| {
             if let Some(enable) = s.enable {
                 enable
@@ -838,8 +891,14 @@ mod tests {
         assert_eq!(dst.dl_type, "transmission");
         assert_eq!(dst.port, 9091);
         // source 没配 tag，destination 配了 T；source 回退默认 SeedHound
-        assert_eq!(cfg.downloader_value(DownloaderKey::Tag, DownloaderRole::Source), "SeedHound");
-        assert_eq!(cfg.downloader_value(DownloaderKey::Tag, DownloaderRole::Destination), "T");
+        assert_eq!(
+            cfg.downloader_value(DownloaderKey::Tag, DownloaderRole::Source),
+            "SeedHound"
+        );
+        assert_eq!(
+            cfg.downloader_value(DownloaderKey::Tag, DownloaderRole::Destination),
+            "T"
+        );
     }
 
     #[test]

@@ -36,10 +36,7 @@ pub fn bdecode(data: &[u8]) -> Result<BencodeRef<'_>, BencodeError> {
     Ok(value)
 }
 
-fn decode_value<'a>(
-    data: &'a [u8],
-    cursor: &mut usize,
-) -> Result<BencodeRef<'a>, BencodeError> {
+fn decode_value<'a>(data: &'a [u8], cursor: &mut usize) -> Result<BencodeRef<'a>, BencodeError> {
     let pos = *cursor;
     let Some(&first) = data.get(pos) else {
         return Err(BencodeError::Truncated { position: pos });
@@ -234,7 +231,10 @@ mod tests {
 
     #[test]
     fn empty_dict_and_list_roundtrip() {
-        assert_eq!(bdecode(b"de").unwrap(), BencodeRef::Dict(BTreeMap::new(), 0..2));
+        assert_eq!(
+            bdecode(b"de").unwrap(),
+            BencodeRef::Dict(BTreeMap::new(), 0..2)
+        );
         assert_eq!(bencode(&bdecode(b"de").unwrap()), b"de".to_vec());
     }
 }

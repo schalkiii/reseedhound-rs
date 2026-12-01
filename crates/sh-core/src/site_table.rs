@@ -75,7 +75,11 @@ pub fn build_site_rows(stats: &ReseedStats) -> Vec<SiteRow> {
 /// (无匹配站点总数, 展示文案)
 pub fn failed_sites_display(stats: &ReseedStats) -> (usize, String) {
     let sites = &stats.failed_sites;
-    let shown: Vec<&str> = sites.iter().take(MAX_FAILED_SITES_DISPLAY).map(|s| s.as_str()).collect();
+    let shown: Vec<&str> = sites
+        .iter()
+        .take(MAX_FAILED_SITES_DISPLAY)
+        .map(|s| s.as_str())
+        .collect();
     let mut text = shown.join(", ");
     if sites.len() > shown.len() {
         text += &format!(" 等 {} 个", sites.len());
@@ -93,7 +97,10 @@ mod tests {
         failed: &[(&str, u64)],
     ) -> ReseedStats {
         ReseedStats {
-            site_match_counts: match_counts.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+            site_match_counts: match_counts
+                .iter()
+                .map(|(k, v)| (k.to_string(), *v))
+                .collect(),
             site_succeeded: succeeded.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             site_failed: failed.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             ..Default::default()
@@ -102,10 +109,30 @@ mod tests {
 
     #[test]
     fn status_icons_four_tiers() {
-        let all_ok = SiteRow { name: "a".into(), matched: 5, succeeded: 3, failed: 0 };
-        let partial = SiteRow { name: "b".into(), matched: 5, succeeded: 2, failed: 1 };
-        let match_only = SiteRow { name: "c".into(), matched: 5, succeeded: 0, failed: 0 };
-        let none = SiteRow { name: "d".into(), matched: 0, succeeded: 0, failed: 0 };
+        let all_ok = SiteRow {
+            name: "a".into(),
+            matched: 5,
+            succeeded: 3,
+            failed: 0,
+        };
+        let partial = SiteRow {
+            name: "b".into(),
+            matched: 5,
+            succeeded: 2,
+            failed: 1,
+        };
+        let match_only = SiteRow {
+            name: "c".into(),
+            matched: 5,
+            succeeded: 0,
+            failed: 0,
+        };
+        let none = SiteRow {
+            name: "d".into(),
+            matched: 0,
+            succeeded: 0,
+            failed: 0,
+        };
         assert_eq!(all_ok.status_icon(), STATUS_ALL_OK);
         assert_eq!(partial.status_icon(), STATUS_PARTIAL);
         assert_eq!(match_only.status_icon(), STATUS_MATCH_ONLY);
@@ -115,14 +142,32 @@ mod tests {
     #[test]
     fn sort_by_rate_then_counts_then_name() {
         let s = stats_with(
-            &[("low_rate", 10), ("high_rate", 10), ("same_rate_b", 5), ("same_rate_a", 5)],
-            &[("low_rate", 1), ("high_rate", 9), ("same_rate_b", 3), ("same_rate_a", 3)],
-            &[("low_rate", 9), ("high_rate", 1), ("same_rate_b", 1), ("same_rate_a", 1)],
+            &[
+                ("low_rate", 10),
+                ("high_rate", 10),
+                ("same_rate_b", 5),
+                ("same_rate_a", 5),
+            ],
+            &[
+                ("low_rate", 1),
+                ("high_rate", 9),
+                ("same_rate_b", 3),
+                ("same_rate_a", 3),
+            ],
+            &[
+                ("low_rate", 9),
+                ("high_rate", 1),
+                ("same_rate_b", 1),
+                ("same_rate_a", 1),
+            ],
         );
         let rows = build_site_rows(&s);
         let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
         // high_rate(90%) > same_rate_a/b(75%, 同率按名) > low_rate(10%)
-        assert_eq!(names, vec!["high_rate", "same_rate_a", "same_rate_b", "low_rate"]);
+        assert_eq!(
+            names,
+            vec!["high_rate", "same_rate_a", "same_rate_b", "low_rate"]
+        );
     }
 
     #[test]

@@ -145,7 +145,10 @@ fn build_subscriber(level: &str, log_file: &str) -> Box<dyn tracing::Subscriber 
             tracing_subscriber::registry().with(RedactConsoleLayer.with_filter(filter)),
         );
     }
-    if let Some(dir) = Path::new(log_file).parent().filter(|d| !d.as_os_str().is_empty()) {
+    if let Some(dir) = Path::new(log_file)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         let _ = fs::create_dir_all(dir);
     }
     match OpenOptions::new().create(true).append(true).open(log_file) {
@@ -155,9 +158,9 @@ fn build_subscriber(level: &str, log_file: &str) -> Box<dyn tracing::Subscriber 
             Box::new(registry.with(RedactFileLayer::new(file).with_filter(filter)))
         }
         // 文件不可写时退化为仅控制台，不阻断主流程
-        Err(_) => Box::new(
-            tracing_subscriber::registry().with(RedactConsoleLayer.with_filter(filter)),
-        ),
+        Err(_) => {
+            Box::new(tracing_subscriber::registry().with(RedactConsoleLayer.with_filter(filter)))
+        }
     }
 }
 
@@ -195,12 +198,7 @@ mod tests {
     fn temp_log(name: &str) -> PathBuf {
         static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        std::env::temp_dir().join(format!(
-            "sh-log-{}-{}-{}.log",
-            std::process::id(),
-            name,
-            n
-        ))
+        std::env::temp_dir().join(format!("sh-log-{}-{}-{}.log", std::process::id(), name, n))
     }
 
     fn write_sample_log(path: &Path, runs: usize) {

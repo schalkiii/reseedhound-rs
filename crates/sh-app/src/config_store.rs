@@ -70,7 +70,18 @@ fn parses_as_non_string(text: &str) -> bool {
     let lowered = text.to_ascii_lowercase();
     matches!(
         lowered.as_str(),
-        "true" | "false" | "yes" | "no" | "on" | "off" | "null" | "~" | ".inf" | "-.inf" | "+.inf" | ".nan"
+        "true"
+            | "false"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | "null"
+            | "~"
+            | ".inf"
+            | "-.inf"
+            | "+.inf"
+            | ".nan"
     ) || text.parse::<i64>().is_ok()
         || text.parse::<u64>().is_ok()
         || text.parse::<f64>().is_ok()
@@ -131,10 +142,9 @@ fn upsert_section_field(content: &str, section: &str, field: &str, value: &str) 
     let field_prefix = format!("{field}:");
 
     // 1. 找 section 行
-    let Some(sec_idx) = lines
-        .iter()
-        .position(|l| l.trim_start() == section_prefix || l.trim_start().starts_with(&format!("{section}: ")))
-    else {
+    let Some(sec_idx) = lines.iter().position(|l| {
+        l.trim_start() == section_prefix || l.trim_start().starts_with(&format!("{section}: "))
+    }) else {
         // 无此 section：追加整块
         lines.push(String::new());
         lines.push(format!("{section}:"));
@@ -190,7 +200,10 @@ fn upsert_section_field(content: &str, section: &str, field: &str, value: &str) 
         }
     }
     // 5. 补行：插到块内最后一条一级字段之后（保持块紧凑）
-    lines.insert(last_direct_field + 1, format!("{}{field}: {value}", " ".repeat(field_indent)));
+    lines.insert(
+        last_direct_field + 1,
+        format!("{}{field}: {value}", " ".repeat(field_indent)),
+    );
     lines.join("\n") + "\n"
 }
 
@@ -361,17 +374,22 @@ fn ensure_nested_section(content: &str, parent: &str, child: &str) -> String {
     }
     // 有 parent 无 child：在 parent 行后插入 child 行
     let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
-    if let Some(idx) = lines
-        .iter()
-        .position(|l| l.trim_start() == parent_prefix || l.trim_start().starts_with(&format!("{parent}: ")))
-    {
+    if let Some(idx) = lines.iter().position(|l| {
+        l.trim_start() == parent_prefix || l.trim_start().starts_with(&format!("{parent}: "))
+    }) {
         lines.insert(idx + 1, format!("  {child}:"));
     }
     lines.join("\n") + "\n"
 }
 
 /// 嵌套块内字段就地更新（`parent:` → `  child:` → `    field: value`）。
-fn upsert_nested_field(content: &str, parent: &str, child: &str, field: &str, value: &str) -> String {
+fn upsert_nested_field(
+    content: &str,
+    parent: &str,
+    child: &str,
+    field: &str,
+    value: &str,
+) -> String {
     let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
     let parent_prefix = format!("{parent}:");
     let child_prefix = format!("{child}:");
@@ -394,9 +412,7 @@ fn upsert_nested_field(content: &str, parent: &str, child: &str, field: &str, va
             insert_after = i;
             break;
         }
-        if indent > 0
-            && (t == child_prefix || t.starts_with(&format!("{child}: ")))
-        {
+        if indent > 0 && (t == child_prefix || t.starts_with(&format!("{child}: "))) {
             c_idx = Some(i);
             break;
         }
@@ -433,14 +449,17 @@ fn upsert_nested_field(content: &str, parent: &str, child: &str, field: &str, va
             last = i;
         }
     }
-    lines.insert(last + 1, format!("{}{field}: {value}", " ".repeat(child_indent + 2)));
+    lines.insert(
+        last + 1,
+        format!("{}{field}: {value}", " ".repeat(child_indent + 2)),
+    );
     lines.join("\n") + "\n"
 }
 
 /// YAML 产物有效性验证：解析失败则拒写。
 fn ensure_valid_yaml(content: &str) -> anyhow::Result<()> {
-    let value: serde_yaml::Value = serde_yaml::from_str(content)
-        .map_err(|e| anyhow::anyhow!("写回的 YAML 无效: {e}"))?;
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(content).map_err(|e| anyhow::anyhow!("写回的 YAML 无效: {e}"))?;
     if value.is_null() && !content.trim().is_empty() {
         anyhow::bail!("写回的 YAML 为空");
     }
@@ -568,9 +587,24 @@ impl ConfigStore {
         next = upsert_section_field(&next, "downloader", "type", &yaml_scalar(dl_type));
         next = upsert_section_field(&next, "downloader", "host", &yaml_scalar(form.host.trim()));
         next = upsert_section_field(&next, "downloader", "port", &port);
-        next = upsert_section_field(&next, "downloader", "username", &yaml_scalar(form.username.trim()));
-        next = upsert_section_field(&next, "downloader", "password", &yaml_scalar(&form.password));
-        next = upsert_section_field(&next, "downloader", "torrent_dir", &yaml_scalar(form.torrent_dir.trim()));
+        next = upsert_section_field(
+            &next,
+            "downloader",
+            "username",
+            &yaml_scalar(form.username.trim()),
+        );
+        next = upsert_section_field(
+            &next,
+            "downloader",
+            "password",
+            &yaml_scalar(&form.password),
+        );
+        next = upsert_section_field(
+            &next,
+            "downloader",
+            "torrent_dir",
+            &yaml_scalar(form.torrent_dir.trim()),
+        );
         if !form.tag.trim().is_empty() {
             next = upsert_section_field(&next, "downloader", "tag", &yaml_scalar(form.tag.trim()));
         }
@@ -597,11 +631,12 @@ impl ConfigStore {
                 continue;
             }
             // 检查是否已有此条目（按 name 定位）
-            let exists = next
-                .lines()
-                .any(|l| l.trim_start().strip_prefix("- name:")
+            let exists = next.lines().any(|l| {
+                l.trim_start()
+                    .strip_prefix("- name:")
                     .map(|r| r.trim().trim_matches('"').trim_matches('\'').trim() == site.name)
-                    .unwrap_or(false));
+                    .unwrap_or(false)
+            });
             if !exists {
                 next = append_site(&next, &site.name, &site.url, &site.passkey, site.enabled);
             }
@@ -617,8 +652,11 @@ impl ConfigStore {
             }
         }
         // 移除 GUI 列表中已删除的条目
-        let kept: std::collections::HashSet<&str> =
-            sites.iter().filter(|s| !s.name.is_empty()).map(|s| s.name.as_str()).collect();
+        let kept: std::collections::HashSet<&str> = sites
+            .iter()
+            .filter(|s| !s.name.is_empty())
+            .map(|s| s.name.as_str())
+            .collect();
         next = remove_site_entries(&next, &kept);
         ensure_valid_sites(&next)?;
         std::fs::write(&self.sites_path, next)?;
@@ -626,21 +664,46 @@ impl ConfigStore {
     }
 
     /// 保存调度设置 → config.yaml。
-    pub fn save_scheduler(&self, enabled: bool, interval_minutes: f64, run_on_start: bool) -> anyhow::Result<()> {
+    pub fn save_scheduler(
+        &self,
+        enabled: bool,
+        interval_minutes: f64,
+        run_on_start: bool,
+    ) -> anyhow::Result<()> {
         if !interval_minutes.is_finite() || interval_minutes <= 0.0 {
             anyhow::bail!("调度间隔必须是正数分钟（当前: {interval_minutes}）");
         }
         let content = self.read_config_text()?;
-        let mut next = upsert_section_field(&content, "scheduler", "enabled", if enabled { "true" } else { "false" });
-        next = upsert_section_field(&next, "scheduler", "interval_minutes", &interval_minutes.to_string());
-        next = upsert_section_field(&next, "scheduler", "run_on_start", if run_on_start { "true" } else { "false" });
+        let mut next = upsert_section_field(
+            &content,
+            "scheduler",
+            "enabled",
+            if enabled { "true" } else { "false" },
+        );
+        next = upsert_section_field(
+            &next,
+            "scheduler",
+            "interval_minutes",
+            &interval_minutes.to_string(),
+        );
+        next = upsert_section_field(
+            &next,
+            "scheduler",
+            "run_on_start",
+            if run_on_start { "true" } else { "false" },
+        );
         ensure_valid_config(&next)?;
         std::fs::write(&self.config_path, next)?;
         Ok(())
     }
 
     /// 保存全局参数 → config.yaml。
-    pub fn save_global(&self, concurrency: usize, batch_size: usize, mode: &str) -> anyhow::Result<()> {
+    pub fn save_global(
+        &self,
+        concurrency: usize,
+        batch_size: usize,
+        mode: &str,
+    ) -> anyhow::Result<()> {
         if concurrency == 0 || batch_size == 0 {
             anyhow::bail!("并发数与批量大小必须大于 0（当前: {concurrency} / {batch_size}）");
         }
@@ -649,7 +712,8 @@ impl ConfigStore {
             anyhow::bail!("辅种模式仅支持 pieces_hash / jackett / both（当前: {mode}）");
         }
         let content = self.read_config_text()?;
-        let mut next = upsert_section_field(&content, "global", "concurrency", &concurrency.to_string());
+        let mut next =
+            upsert_section_field(&content, "global", "concurrency", &concurrency.to_string());
         next = upsert_section_field(&next, "global", "batch_size", &batch_size.to_string());
         next = upsert_section_field(&next, "global", "mode", &yaml_scalar(mode));
         ensure_valid_config(&next)?;
@@ -681,7 +745,12 @@ impl ConfigStore {
         next = upsert_section_field(&next, "cookiecloud", "enabled", flag);
         next = upsert_section_field(&next, "cookiecloud", "url", &yaml_scalar(&form.url));
         next = upsert_section_field(&next, "cookiecloud", "uuid", &yaml_scalar(&form.uuid));
-        next = upsert_section_field(&next, "cookiecloud", "password", &yaml_scalar(&form.password));
+        next = upsert_section_field(
+            &next,
+            "cookiecloud",
+            "password",
+            &yaml_scalar(&form.password),
+        );
         ensure_valid_config(&next)?;
         std::fs::write(&self.config_path, next)?;
         Ok(())
@@ -698,9 +767,9 @@ impl ConfigStore {
         // 数字字段：留空表示不改动，非空必须能解析，否则拒写（避免落下类型错误的 YAML）
         let concurrency = form.concurrency.trim();
         if !concurrency.is_empty() {
-            let parsed: usize = concurrency
-                .parse()
-                .map_err(|_| anyhow::anyhow!("Jackett 并发数必须是正整数（当前: {concurrency}）"))?;
+            let parsed: usize = concurrency.parse().map_err(|_| {
+                anyhow::anyhow!("Jackett 并发数必须是正整数（当前: {concurrency}）")
+            })?;
             next = upsert_section_field(&next, "jackett", "concurrency", &parsed.to_string());
         }
         let timeout = form.timeout.trim();
@@ -747,7 +816,10 @@ impl ConfigStore {
                     url: text("url"),
                     passkey: text("passkey"),
                     api_url: text("api_url"),
-                    enabled: entry.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                    enabled: entry
+                        .get("enabled")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true),
                 })
             })
             .collect())
@@ -804,7 +876,10 @@ impl ConfigStore {
         let parsed: serde_yaml::Value = serde_yaml::from_str(&self.read_config_text()?)?;
         let block = parsed.get("notify").and_then(|n| n.get("feishu"));
         let get = |k: &str| -> String {
-            block.and_then(|b| b.get(k)).and_then(scalar_text).unwrap_or_default()
+            block
+                .and_then(|b| b.get(k))
+                .and_then(scalar_text)
+                .unwrap_or_default()
         };
         Ok(FeishuForm {
             webhook_url: get("webhook_url"),
@@ -821,7 +896,10 @@ impl ConfigStore {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let get = |k: &str| -> String {
-            block.and_then(|b| b.get(k)).and_then(scalar_text).unwrap_or_default()
+            block
+                .and_then(|b| b.get(k))
+                .and_then(scalar_text)
+                .unwrap_or_default()
         };
         Ok(CookieCloudForm {
             enabled,
@@ -840,7 +918,10 @@ impl ConfigStore {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let get_str = |k: &str| -> String {
-            block.and_then(|b| b.get(k)).and_then(scalar_text).unwrap_or_default()
+            block
+                .and_then(|b| b.get(k))
+                .and_then(scalar_text)
+                .unwrap_or_default()
         };
         let get_num = |k: &str, d: &str| -> String {
             block
@@ -914,11 +995,19 @@ sites:
 
     #[test]
     fn upsert_section_appends_missing_section() {
-        let next = upsert_section_field("global:\n  mode: pieces_hash\n", "jackett", "enabled", "false");
+        let next = upsert_section_field(
+            "global:\n  mode: pieces_hash\n",
+            "jackett",
+            "enabled",
+            "false",
+        );
         assert!(next.contains("jackett:"));
         assert!(next.contains("enabled: false"));
         let v: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
-        assert_eq!(v.get("jackett").unwrap().get("enabled").unwrap().as_bool(), Some(false));
+        assert_eq!(
+            v.get("jackett").unwrap().get("enabled").unwrap().as_bool(),
+            Some(false)
+        );
     }
 
     #[test]
@@ -953,14 +1042,32 @@ sites:
         assert!(created.contains("notify:"));
         assert!(created.contains("feishu:"));
         // 写字段
-        let with_field = upsert_nested_field(&created, "notify", "feishu", "webhook_url", "https://open.feishu.cn/hook/x");
+        let with_field = upsert_nested_field(
+            &created,
+            "notify",
+            "feishu",
+            "webhook_url",
+            "https://open.feishu.cn/hook/x",
+        );
         let v: serde_yaml::Value = serde_yaml::from_str(&with_field).unwrap();
         assert_eq!(
-            v.get("notify").unwrap().get("feishu").unwrap().get("webhook_url").unwrap().as_str(),
+            v.get("notify")
+                .unwrap()
+                .get("feishu")
+                .unwrap()
+                .get("webhook_url")
+                .unwrap()
+                .as_str(),
             Some("https://open.feishu.cn/hook/x")
         );
         // 就地更新
-        let updated = upsert_nested_field(&with_field, "notify", "feishu", "webhook_url", "https://other");
+        let updated = upsert_nested_field(
+            &with_field,
+            "notify",
+            "feishu",
+            "webhook_url",
+            "https://other",
+        );
         assert!(updated.contains("https://other"));
         assert!(!updated.contains("hook/x"));
     }
@@ -970,9 +1077,18 @@ sites:
         let cfg = "global:\n  mode: pieces_hash\n\nnotify:\n  feishu:\n    webhook_url: old\n\njackett:\n  enabled: false\n";
         let next = upsert_nested_field(cfg, "notify", "feishu", "webhook_url", "new");
         let v: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
-        assert_eq!(v.get("jackett").unwrap().get("enabled").unwrap().as_bool(), Some(false));
         assert_eq!(
-            v.get("notify").unwrap().get("feishu").unwrap().get("webhook_url").unwrap().as_str(),
+            v.get("jackett").unwrap().get("enabled").unwrap().as_bool(),
+            Some(false)
+        );
+        assert_eq!(
+            v.get("notify")
+                .unwrap()
+                .get("feishu")
+                .unwrap()
+                .get("webhook_url")
+                .unwrap()
+                .as_str(),
             Some("new")
         );
     }
@@ -1021,14 +1137,23 @@ sites:
         assert_eq!(yaml_scalar("1357924"), "\"1357924\"");
         assert_eq!(yaml_scalar("true"), "\"true\"");
         assert_eq!(yaml_scalar(""), "\"\"");
-        assert_eq!(yaml_scalar(r"C:\CommonTools\x"), "\"C:\\\\CommonTools\\\\x\"");
+        assert_eq!(
+            yaml_scalar(r"C:\CommonTools\x"),
+            "\"C:\\\\CommonTools\\\\x\""
+        );
         assert_eq!(yaml_scalar("a: b"), "\"a: b\"");
         assert_eq!(yaml_scalar("#x"), "\"#x\"");
         // 往返：任意字符串经 yaml_scalar 后必须解析回原值
-        for text in ["1357924", "0.5", "007", "null", "~", "a#b", "x: y", r"C:\p\q", "  pad", ""] {
+        for text in [
+            "1357924", "0.5", "007", "null", "~", "a#b", "x: y", r"C:\p\q", "  pad", "",
+        ] {
             let doc = format!("k: {}", yaml_scalar(text));
             let value: serde_yaml::Value = serde_yaml::from_str(&doc).unwrap();
-            assert_eq!(value["k"].as_str(), Some(text), "roundtrip failed: {text:?}");
+            assert_eq!(
+                value["k"].as_str(),
+                Some(text),
+                "roundtrip failed: {text:?}"
+            );
         }
     }
 
@@ -1078,7 +1203,11 @@ sites:
 
     #[test]
     fn invalid_port_is_rejected_without_touching_disk() {
-        let store = tmp_store("badport", "downloader:\n  host: h\n  port: 8090\n", "sites: []\n");
+        let store = tmp_store(
+            "badport",
+            "downloader:\n  host: h\n  port: 8090\n",
+            "sites: []\n",
+        );
         let before = store.read_config_text().unwrap();
         let mut form = store.load_downloader_form().unwrap();
         form.port = "70000".into();
@@ -1088,13 +1217,20 @@ sites:
 
     #[test]
     fn empty_port_falls_back_to_default() {
-        let store = tmp_store("emptyport", "downloader:\n  host: h\n  port: \n", "sites: []\n");
+        let store = tmp_store(
+            "emptyport",
+            "downloader:\n  host: h\n  port: \n",
+            "sites: []\n",
+        );
         let form = store.load_downloader_form().unwrap();
         assert_eq!(form.port, defaults::DL_PORT.to_string());
         store.save_downloader(&form).unwrap();
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&store.read_config_text().unwrap()).unwrap();
-        assert_eq!(parsed["downloader"]["port"].as_u64(), Some(u64::from(defaults::DL_PORT)));
+        assert_eq!(
+            parsed["downloader"]["port"].as_u64(),
+            Some(u64::from(defaults::DL_PORT))
+        );
     }
 
     #[test]
@@ -1106,7 +1242,10 @@ sites:
         let value: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
         assert_eq!(value["downloader"]["port"].as_u64(), Some(9999));
         assert_eq!(value["downloader"]["source"]["port"].as_u64(), Some(1111));
-        assert_eq!(value["downloader"]["destination"]["port"].as_u64(), Some(2222));
+        assert_eq!(
+            value["downloader"]["destination"]["port"].as_u64(),
+            Some(2222)
+        );
     }
 
     #[test]
@@ -1120,7 +1259,10 @@ sites:
         assert_eq!(forms.len(), 1);
         store.save_sites(&forms).unwrap();
         let saved = store.read_sites_text().unwrap();
-        assert!(saved.contains("\n  enabled: true"), "unexpected yaml:\n{saved}");
+        assert!(
+            saved.contains("\n  enabled: true"),
+            "unexpected yaml:\n{saved}"
+        );
         assert!(saved.contains("download_interval: 10"));
         let parsed: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
         assert_eq!(parsed["sites"].as_sequence().unwrap().len(), 1);

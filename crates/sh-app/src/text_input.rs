@@ -9,11 +9,11 @@
 use std::ops::Range;
 
 use gpui::{
-    actions, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
-    IntoElement, KeyBinding, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-    Point, ShapedLine, SharedString, Style, TextRun, UTF16Selection, Window, div,
-    fill, point, px, relative, rgba, size,
+    actions, div, fill, point, px, relative, rgba, size, App, Bounds, ClipboardItem, Context,
+    CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler, FocusHandle,
+    Focusable, GlobalElementId, IntoElement, KeyBinding, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextRun,
+    UTF16Selection, Window,
 };
 
 actions!(
@@ -87,12 +87,7 @@ pub struct TextInput {
 
 #[allow(clippy::new_without_default)]
 impl TextInput {
-    pub fn new(
-        cx: &mut Context<Self>,
-        placeholder: &str,
-        initial: &str,
-        masked: bool,
-    ) -> Self {
+    pub fn new(cx: &mut Context<Self>, placeholder: &str, initial: &str, masked: bool) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
             content: initial.to_string().into(),
@@ -305,7 +300,11 @@ impl EntityInputHandler for TextInput {
         })
     }
 
-    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
         None
     }
 
@@ -322,8 +321,9 @@ impl EntityInputHandler for TextInput {
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .unwrap_or(self.selected_range.clone());
-        self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-            .into();
+        self.content =
+            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         cx.notify();
     }
@@ -350,8 +350,14 @@ impl EntityInputHandler for TextInput {
         let last_layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
-            point(bounds.left() + last_layout.x_for_index(range.start), bounds.top()),
-            point(bounds.left() + last_layout.x_for_index(range.end), bounds.bottom()),
+            point(
+                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.top(),
+            ),
+            point(
+                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.bottom(),
+            ),
         ))
     }
 
@@ -422,25 +428,27 @@ impl gpui::Element for TextElement {
         let input = self.input.read(cx);
         let content = input.content.clone();
         let masked = input.masked;
-        let (display_text, cursor, selected_range): (SharedString, usize, Range<usize>) =
-            if masked && !content.is_empty() {
-                // 遮罩串与内容按字符一一对应，光标/选区投影到遮罩串下标
-                let mask: String = std::iter::repeat_n(MASK_CHAR, content.chars().count()).collect();
-                let cursor_index = mask_index(&content, &mask, input.cursor_offset());
-                let selection = mask_index(&content, &mask, input.selected_range.start)
-                    ..mask_index(&content, &mask, input.selected_range.end);
-                (mask.into(), cursor_index, selection)
-            } else {
-                (content.clone(), input.cursor_offset(), input.selected_range.clone())
-            };
+        let (display_text, cursor, selected_range): (SharedString, usize, Range<usize>) = if masked
+            && !content.is_empty()
+        {
+            // 遮罩串与内容按字符一一对应，光标/选区投影到遮罩串下标
+            let mask: String = std::iter::repeat_n(MASK_CHAR, content.chars().count()).collect();
+            let cursor_index = mask_index(&content, &mask, input.cursor_offset());
+            let selection = mask_index(&content, &mask, input.selected_range.start)
+                ..mask_index(&content, &mask, input.selected_range.end);
+            (mask.into(), cursor_index, selection)
+        } else {
+            (
+                content.clone(),
+                input.cursor_offset(),
+                input.selected_range.clone(),
+            )
+        };
         let style = window.text_style();
 
         let (display_text, text_color): (SharedString, gpui::Hsla) = if display_text.is_empty() {
             // placeholder 用最弱文字色（脚注层级，与正文拉开对比）
-            (
-                input.placeholder.clone(),
-                crate::theme::TEXT_FAINT.into(),
-            )
+            (input.placeholder.clone(), crate::theme::TEXT_FAINT.into())
         } else {
             (display_text, style.color)
         };
@@ -476,8 +484,14 @@ impl gpui::Element for TextElement {
             (
                 Some(fill(
                     Bounds::from_corners(
-                        point(bounds.left() + line.x_for_index(selected_range.start), bounds.top()),
-                        point(bounds.left() + line.x_for_index(selected_range.end), bounds.bottom()),
+                        point(
+                            bounds.left() + line.x_for_index(selected_range.start),
+                            bounds.top(),
+                        ),
+                        point(
+                            bounds.left() + line.x_for_index(selected_range.end),
+                            bounds.bottom(),
+                        ),
                     ),
                     rgba(0x6a9bd840),
                 )),
@@ -578,7 +592,12 @@ impl gpui::Render for TextInput {
 // ---- 鼠标事件处理器 ----
 
 impl TextInput {
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.is_selecting = true;
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);
@@ -597,7 +616,6 @@ impl TextInput {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -71,9 +71,17 @@ mod tests {
 
     #[test]
     fn duration_str_matches_python_format() {
-        let s = ReseedStats { start_time: 0.0, end_time: 45.0, ..Default::default() };
+        let s = ReseedStats {
+            start_time: 0.0,
+            end_time: 45.0,
+            ..Default::default()
+        };
         assert_eq!(s.duration_str(), "45秒");
-        let s = ReseedStats { start_time: 0.0, end_time: 125.0, ..Default::default() };
+        let s = ReseedStats {
+            start_time: 0.0,
+            end_time: 125.0,
+            ..Default::default()
+        };
         assert_eq!(s.duration_str(), "2分5秒");
     }
 

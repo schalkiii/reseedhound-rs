@@ -9,7 +9,9 @@ use crate::stats::ReseedStats;
 
 /// 显示宽度：ASCII 1，其他 2（对齐 Python _display_width）
 pub fn display_width(s: &str) -> usize {
-    s.chars().map(|c| if (c as u32) < 128 { 1 } else { 2 }).sum()
+    s.chars()
+        .map(|c| if (c as u32) < 128 { 1 } else { 2 })
+        .sum()
 }
 
 pub fn pad_str(s: &str, width: usize, align: char) -> String {
@@ -56,13 +58,24 @@ impl ReportGenerator {
             ("📌", "唯一种子", unique),
         ];
         for ((li, ll, lv), (ri, rl, rv)) in left.iter().zip(right.iter()) {
-            let lp = format!("{li} {}{}", pad_str(ll, 10, '<'), pad_str(&lv.to_string(), 6, '>'));
-            let rp = format!("{ri} {}{}", pad_str(rl, 10, '<'), pad_str(&rv.to_string(), 6, '>'));
+            let lp = format!(
+                "{li} {}{}",
+                pad_str(ll, 10, '<'),
+                pad_str(&lv.to_string(), 6, '>')
+            );
+            let rp = format!(
+                "{ri} {}{}",
+                pad_str(rl, 10, '<'),
+                pad_str(&rv.to_string(), 6, '>')
+            );
             lines.push(format!("  {lp}    {rp}"));
         }
         lines.push(String::new());
 
-        lines.push(format!("[ 站点匹配 ]  共匹配 {} 个种子可跨站辅种", stats.matched_count));
+        lines.push(format!(
+            "[ 站点匹配 ]  共匹配 {} 个种子可跨站辅种",
+            stats.matched_count
+        ));
 
         let rows = build_site_rows(stats);
         if !rows.is_empty() {

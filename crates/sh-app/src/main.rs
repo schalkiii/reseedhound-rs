@@ -255,10 +255,7 @@ fn main() {
                     let _ = handle.join();
                     let _ = done_tx.send(());
                 });
-                if done_rx
-                    .recv_timeout(Duration::from_secs(2))
-                    .is_err()
-                {
+                if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
                     tracing::warn!("后台引擎本轮未结束，退出不再等待（本轮结果丢弃）");
                 }
             }
@@ -338,10 +335,16 @@ fn main() {
                                 cx,
                             )
                         });
-                        cx.subscribe(&wizard, move |this: &mut RootView, _wiz, _evt: &setup_wizard::WizardDone, cx| {
-                            arm();
-                            this.build_dash(&parts, cx);
-                        })
+                        cx.subscribe(
+                            &wizard,
+                            move |this: &mut RootView,
+                                  _wiz,
+                                  _evt: &setup_wizard::WizardDone,
+                                  cx| {
+                                arm();
+                                this.build_dash(&parts, cx);
+                            },
+                        )
                         .detach();
                         RootView::Wizard(wizard)
                     })
@@ -351,15 +354,13 @@ fn main() {
         .expect("open window");
 
         // 定时刷新（500ms 轮询共享状态）
-        cx.spawn(async move |cx: &mut AsyncApp| {
-            loop {
-                if cx.update(|cx| cx.refresh_windows()).is_err() {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
+        cx.spawn(async move |cx: &mut AsyncApp| loop {
+            if cx.update(|cx| cx.refresh_windows()).is_err() {
+                break;
             }
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
         })
         .detach();
     });
@@ -381,7 +382,9 @@ async fn run_gui_action(
                         return "✗ CookieCloud 未配置（请在 设置 → 通知与集成 填写 UUID）".into();
                     };
                     let password = config.cookiecloud_password().unwrap_or_default();
-                    match sh_engine::cookiecloud::sync_cookies(&url, &uuid, &password, sites_path).await {
+                    match sh_engine::cookiecloud::sync_cookies(&url, &uuid, &password, sites_path)
+                        .await
+                    {
                         Ok(n) => format!("✓ CookieCloud 同步完成：更新 {n} 个站点 Cookie"),
                         Err(e) => format!("✗ CookieCloud 同步失败: {e}"),
                     }
@@ -389,30 +392,32 @@ async fn run_gui_action(
                 Err(e) => format!("✗ 配置加载失败: {e}"),
             }
         }
-        dashboard::GuiAction::CheckDead => {
-            match Config::load(config_path, sites_path) {
-                Ok(config) => {
-                    let url = config.savept_url();
-                    match sh_engine::savept::fetch_dead_sites(&url, config.savept_timeout(), 5).await {
-                        Ok(dead) => {
-                            let local = sh_engine::savept::load_local_sites(sites_path, true)
-                                .unwrap_or_default();
-                            let matches = sh_engine::savept::match_local(&dead, &local);
-                            sh_engine::savept::format_report(&matches, local.len())
-                        }
-                        Err(e) => format!("✗ 死亡名单拉取失败: {e}"),
+        dashboard::GuiAction::CheckDead => match Config::load(config_path, sites_path) {
+            Ok(config) => {
+                let url = config.savept_url();
+                match sh_engine::savept::fetch_dead_sites(&url, config.savept_timeout(), 5).await {
+                    Ok(dead) => {
+                        let local = sh_engine::savept::load_local_sites(sites_path, true)
+                            .unwrap_or_default();
+                        let matches = sh_engine::savept::match_local(&dead, &local);
+                        sh_engine::savept::format_report(&matches, local.len())
                     }
+                    Err(e) => format!("✗ 死亡名单拉取失败: {e}"),
                 }
-                Err(e) => format!("✗ 配置加载失败: {e}"),
             }
-        }
+            Err(e) => format!("✗ 配置加载失败: {e}"),
+        },
         dashboard::GuiAction::WeeklyReport => {
             // 日志路径取 config.yaml log.file（缺省 logs/reseed.log），窗口 7 天
             let log_file = Config::load(config_path, sites_path)
                 .ok()
                 .and_then(|c| {
                     let f = c.log_file();
-                    if f.is_empty() { None } else { Some(f) }
+                    if f.is_empty() {
+                        None
+                    } else {
+                        Some(f)
+                    }
                 })
                 .unwrap_or_else(|| "logs/reseed.log".to_string());
             match sh_engine::weekly_report::window_start(&log_file, 7) {
@@ -445,7 +450,8 @@ fn spawn_scheduler(
     std::thread::spawn(move || {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let stop_rx = stop_tx.subscribe();
-        rt.block_on(async move {            let on_start = {
+        rt.block_on(async move {
+            let on_start = {
                 let bg_state = state.clone();
                 Arc::new(move |cycle: u64| {
                     if let Ok(mut s) = bg_state.lock() {
@@ -474,8 +480,7 @@ fn spawn_scheduler(
                     s.sites = report.sites.clone();
                     s.last_run = format!(
                         "{} · 成功 {} / 失败 {} / 耗时 {:.1}s",
-                        report.finished_at, report.succeeded, report.failed,
-                        report.duration_secs
+                        report.finished_at, report.succeeded, report.failed, report.duration_secs
                     );
                     if let Some(e) = &report.error {
                         s.push_log(e.clone());

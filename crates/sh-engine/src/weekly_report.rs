@@ -43,7 +43,8 @@ fn match_re() -> &'static Regex {
 
 static SKIP_RE: OnceLock<Regex> = OnceLock::new();
 fn skip_re() -> &'static Regex {
-    SKIP_RE.get_or_init(|| Regex::new(r"站点 (.+?) \((\d+)次严重错误: (.+?)\)，跳过后续下载").unwrap())
+    SKIP_RE
+        .get_or_init(|| Regex::new(r"站点 (.+?) \((\d+)次严重错误: (.+?)\)，跳过后续下载").unwrap())
 }
 
 static SUCCESS_RE: OnceLock<Regex> = OnceLock::new();
@@ -318,7 +319,12 @@ pub fn generate_report(
 /// 清理远期日志：保留最近 keep_days 天，且至少保留 keep_runs 轮。
 ///
 /// 返回预览/执行结果消息（对齐 Python cleanup_log 的两条文案）。
-pub fn cleanup_log(log_path: &str, keep_days: i64, keep_runs: usize, apply: bool) -> anyhow::Result<String> {
+pub fn cleanup_log(
+    log_path: &str,
+    keep_days: i64,
+    keep_runs: usize,
+    apply: bool,
+) -> anyhow::Result<String> {
     let text = fs::read_to_string(log_path)?;
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let run_starts: Vec<usize> = lines
@@ -418,7 +424,8 @@ mod tests {
     #[test]
     fn weekly_report_parse_and_generate() {
         let log = temp_file("parse", &sample_log_lines());
-        let since = NaiveDateTime::parse_from_str("2026-10-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        let since =
+            NaiveDateTime::parse_from_str("2026-10-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
         let mut host_map = HashMap::new();
         host_map.insert("a.example.com".to_string(), "siteA".to_string());
 
@@ -473,7 +480,8 @@ mod tests {
         let content = "2026-01-01 00:00:00 [INFO] 站点 siteA 匹配到 99 个种子\n".to_string()
             + &sample_log_lines();
         let log = temp_file("window", &content);
-        let since = NaiveDateTime::parse_from_str("2026-10-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
+        let since =
+            NaiveDateTime::parse_from_str("2026-10-01 00:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
         let (per_site, _) = parse_log(log.to_str().unwrap(), since, &HashMap::new()).unwrap();
         let (_, site_a) = &per_site[0];
         assert_eq!(site_a.matched, 12);

@@ -112,7 +112,11 @@ pub fn parse_bytes(data: &[u8], file_name: &str, file_path: &str) -> Option<Torr
 /// 解析单个 .torrent 文件。
 pub fn parse_file(path: &Path) -> Option<TorrentInfo> {
     let data = std::fs::read(path).ok()?;
-    parse_bytes(&data, &path.file_name()?.to_string_lossy(), &path.to_string_lossy())
+    parse_bytes(
+        &data,
+        &path.file_name()?.to_string_lossy(),
+        &path.to_string_lossy(),
+    )
 }
 
 /// 扫描目录当前层的 *.torrent（不递归），rayon 并行解析。
@@ -138,7 +142,11 @@ fn list_torrent_files(dir_path: &Path) -> anyhow::Result<Vec<(PathBuf, i64, i64)
             continue;
         }
         let path = entry.path();
-        if path.extension().map(|ext| ext == "torrent").unwrap_or(false) {
+        if path
+            .extension()
+            .map(|ext| ext == "torrent")
+            .unwrap_or(false)
+        {
             paths.push(path);
         }
     }
@@ -166,9 +174,7 @@ pub fn scan_directory(dir: &str) -> anyhow::Result<Vec<TorrentInfo>> {
     let files: Vec<PathBuf> = std::fs::read_dir(dir_path)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| {
-            p.is_file() && p.extension().map(|ext| ext == "torrent").unwrap_or(false)
-        })
+        .filter(|p| p.is_file() && p.extension().map(|ext| ext == "torrent").unwrap_or(false))
         .collect();
     tracing::info!("发现 {} 个种子文件", files.len());
 
@@ -236,7 +242,12 @@ pub fn scan_directory_with_cache(
     let mut torrents = Vec::new();
     for ((path, mtime, size), info) in misses.iter().zip(parsed) {
         if let Some(info) = info {
-            store_entries.push((path.to_string_lossy().into_owned(), *mtime, *size, info.clone()));
+            store_entries.push((
+                path.to_string_lossy().into_owned(),
+                *mtime,
+                *size,
+                info.clone(),
+            ));
             torrents.push(info);
         }
     }
@@ -292,7 +303,10 @@ mod tests {
         let data = make_torrent_bytes("test.dat", None);
         let parsed = parse_bytes(&data, "test.dat", "").unwrap();
         assert_eq!(parsed.info_hash, "35471bc58ffcae4564c40faf40ff75dbbf97c36a");
-        assert_eq!(parsed.pieces_hash, "6768033e216468247bd031a0a2d9876d79818f8f");
+        assert_eq!(
+            parsed.pieces_hash,
+            "6768033e216468247bd031a0a2d9876d79818f8f"
+        );
         assert_eq!(parsed.total_size, Some(1234));
         assert_eq!(parsed.torrent_name.as_deref(), Some("test.dat"));
         assert_eq!(
@@ -315,8 +329,7 @@ mod tests {
     fn parse_files_sum_total_size() {
         // 多文件种子：info.files 列表求和（files 列表在两个 file dict 后需 'e' 关闭）
         let mut torrent: Vec<u8> =
-            b"d4:infod5:filesld6:lengthi100e4:path1:aed6:lengthi23e4:path1:bee"
-                .to_vec();
+            b"d4:infod5:filesld6:lengthi100e4:path1:aed6:lengthi23e4:path1:bee".to_vec();
         torrent.extend_from_slice(b"4:name3:dir6:pieces20:");
         torrent.extend_from_slice(&[0u8; 20]);
         torrent.extend_from_slice(b"ee");
@@ -377,7 +390,8 @@ mod tests {
         let conn_count: i64 = {
             use rusqlite::Connection;
             let conn = Connection::open(&db).unwrap();
-            conn.query_row("SELECT COUNT(*) FROM file_cache", [], |r| r.get(0)).unwrap()
+            conn.query_row("SELECT COUNT(*) FROM file_cache", [], |r| r.get(0))
+                .unwrap()
         };
         assert_eq!(conn_count, 4, "陈旧行应被裁剪");
 

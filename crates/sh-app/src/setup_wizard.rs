@@ -73,16 +73,17 @@ impl SetupWizard {
         }
     }
 
-    fn field_row(
-        label: &str,
-        input: &Entity<TextInput>,
-        hint: Option<&str>,
-    ) -> AnyElement {
+    fn field_row(label: &str, input: &Entity<TextInput>, hint: Option<&str>) -> AnyElement {
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().text_color(theme::TEXT_DIM).child(label.to_string()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme::TEXT_DIM)
+                    .child(label.to_string()),
+            )
             .child(input.clone())
             .children(hint.map(|h| {
                 div()
@@ -185,27 +186,56 @@ impl Render for SetupWizard {
                     .bg(theme::SURFACE)
                     .children(match step {
                         1 => vec![
-                            Self::field_row("下载器类型（qbittorrent / transmission）", &self.dl_type, None),
-                            div().flex().gap_3()
-                                .child(div().flex_1().child(Self::field_row("地址", &self.dl_host, None)))
-                                .child(div().w_32().child(Self::field_row("端口", &self.dl_port, None)))
+                            Self::field_row(
+                                "下载器类型（qbittorrent / transmission）",
+                                &self.dl_type,
+                                None,
+                            ),
+                            div()
+                                .flex()
+                                .gap_3()
+                                .child(div().flex_1().child(Self::field_row(
+                                    "地址",
+                                    &self.dl_host,
+                                    None,
+                                )))
+                                .child(div().w_32().child(Self::field_row(
+                                    "端口",
+                                    &self.dl_port,
+                                    None,
+                                )))
                                 .into_any_element(),
                             Self::field_row("用户名", &self.dl_user, None),
                             Self::field_row("密码", &self.dl_pass, None),
-                            Self::field_row("种子目录（辅种 .torrent 文件保存位置）", &self.dl_dir,
-                                Some("qBittorrent: 设置 → 下载 → 监控的 .torrent 文件目录")),
+                            Self::field_row(
+                                "种子目录（辅种 .torrent 文件保存位置）",
+                                &self.dl_dir,
+                                Some("qBittorrent: 设置 → 下载 → 监控的 .torrent 文件目录"),
+                            ),
                         ],
                         _ => vec![
-                            Self::field_row("站点名", &self.site_name, Some("展示名，也是 --site 过滤名")),
-                            Self::field_row("站点主页", &self.site_url, Some("用于按 tracker 域名排除同站种子")),
-                            Self::field_row("Passkey", &self.site_passkey,
-                                Some("站点控制面板 → 密钥/Passkey；留空跳过，稍后可在设置页补")),
+                            Self::field_row(
+                                "站点名",
+                                &self.site_name,
+                                Some("展示名，也是 --site 过滤名"),
+                            ),
+                            Self::field_row(
+                                "站点主页",
+                                &self.site_url,
+                                Some("用于按 tracker 域名排除同站种子"),
+                            ),
+                            Self::field_row(
+                                "Passkey",
+                                &self.site_passkey,
+                                Some("站点控制面板 → 密钥/Passkey；留空跳过，稍后可在设置页补"),
+                            ),
                         ],
                     }),
             )
             .children(error.map(|e| {
                 div()
-                    .px_4().py_2()
+                    .px_4()
+                    .py_2()
                     .rounded_md()
                     .bg(rgb(0x3a2424))
                     .text_color(theme::RED)
@@ -222,37 +252,61 @@ impl Render for SetupWizard {
                         // 上一步（第 1 步时禁用视觉）
                         div()
                             .id("wiz-back")
-                            .px_4().py_1p5()
+                            .px_4()
+                            .py_1p5()
                             .rounded_md()
                             .text_sm()
                             .text_color(theme::TEXT_DIM)
                             .opacity(if step > 1 { 1.0 } else { 0.3 })
-                            .hover(|s| if step > 1 { s.cursor_pointer().bg(theme::BTN_GHOST_HOVER).text_color(theme::TEXT) } else { s })
-                            .child("上一步")
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _ev, _w, cx| {
-                                if this.step > 1 {
-                                    this.step -= 1;
-                                    this.error = None;
-                                    cx.notify();
+                            .hover(|s| {
+                                if step > 1 {
+                                    s.cursor_pointer()
+                                        .bg(theme::BTN_GHOST_HOVER)
+                                        .text_color(theme::TEXT)
+                                } else {
+                                    s
                                 }
-                            })),
+                            })
+                            .child("上一步")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _ev, _w, cx| {
+                                    if this.step > 1 {
+                                        this.step -= 1;
+                                        this.error = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
                     )
                     .child(
-                        div().flex().gap_3()
+                        div()
+                            .flex()
+                            .gap_3()
                             .child(if step == 2 {
                                 // 跳过站点（ghost 文字按钮）
                                 div()
                                     .id("wiz-skip")
-                                    .px_4().py_1p5()
+                                    .px_4()
+                                    .py_1p5()
                                     .rounded_md()
                                     .text_sm()
                                     .text_color(theme::TEXT_DIM)
-                                    .hover(|s| s.cursor_pointer().bg(theme::BTN_GHOST_HOVER).text_color(theme::TEXT))
+                                    .hover(|s| {
+                                        s.cursor_pointer()
+                                            .bg(theme::BTN_GHOST_HOVER)
+                                            .text_color(theme::TEXT)
+                                    })
                                     .child("跳过站点，稍后配置")
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _ev, w, cx| {
-                                        this.site_name.update(cx, |i, _c| { i.content = "".into(); });
-                                        this.save_and_finish(w, cx);
-                                    }))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _ev, w, cx| {
+                                            this.site_name.update(cx, |i, _c| {
+                                                i.content = "".into();
+                                            });
+                                            this.save_and_finish(w, cx);
+                                        }),
+                                    )
                                     .into_any_element()
                             } else {
                                 div().into_any_element()
@@ -260,22 +314,30 @@ impl Render for SetupWizard {
                             .child(
                                 div()
                                     .id("wiz-next")
-                                    .px_5().py_1p5()
+                                    .px_5()
+                                    .py_1p5()
                                     .rounded_md()
                                     .bg(theme::BTN_PRIMARY)
                                     .text_color(theme::TEXT_ON_PRIMARY)
                                     .text_sm()
                                     .hover(|s| s.cursor_pointer().bg(theme::BTN_PRIMARY_HOVER))
-                                    .child(if step == 1 { "下一步".to_string() } else { "完成配置".to_string() })
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _ev, w, cx| {
-                                        if this.step == 1 {
-                                            this.step = 2;
-                                            this.error = None;
-                                            cx.notify();
-                                        } else {
-                                            this.save_and_finish(w, cx);
-                                        }
-                                    })),
+                                    .child(if step == 1 {
+                                        "下一步".to_string()
+                                    } else {
+                                        "完成配置".to_string()
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _ev, w, cx| {
+                                            if this.step == 1 {
+                                                this.step = 2;
+                                                this.error = None;
+                                                cx.notify();
+                                            } else {
+                                                this.save_and_finish(w, cx);
+                                            }
+                                        }),
+                                    ),
                             ),
                     ),
             )

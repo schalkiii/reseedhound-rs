@@ -182,7 +182,13 @@ impl Dashboard {
                     .text_color(theme::TEXT_FAINT)
                     .child(label.to_string()),
             )
-            .child(div().text_lg().text_color(color).font_family("Consolas").child(value))
+            .child(
+                div()
+                    .text_lg()
+                    .text_color(color)
+                    .font_family("Consolas")
+                    .child(value),
+            )
     }
 
     /// 顶栏右侧文字按钮（ghost 风格，无底色边框）。
@@ -286,11 +292,7 @@ impl Render for Dashboard {
                                     .items_center()
                                     .gap_1p5()
                                     .child(
-                                        div()
-                                            .w(px(6.))
-                                            .h(px(6.))
-                                            .rounded_full()
-                                            .bg(status_color),
+                                        div().w(px(6.)).h(px(6.)).rounded_full().bg(status_color),
                                     )
                                     .child(
                                         div()
@@ -318,12 +320,14 @@ impl Render for Dashboard {
                             .flex()
                             .gap_1()
                             .items_center()
-                            .child(Self::header_button("设置", "nav-settings", cx.listener(
-                                |this, _ev, _w, cx| {
+                            .child(Self::header_button(
+                                "设置",
+                                "nav-settings",
+                                cx.listener(|this, _ev, _w, cx| {
                                     this.page = Page::Settings;
                                     cx.notify();
-                                },
-                            ))),
+                                }),
+                            )),
                     ),
             )
             // 数据条：一行内联指标（无卡片）
@@ -332,13 +336,29 @@ impl Render for Dashboard {
                     .flex()
                     .gap_8()
                     .py_3()
-                    .child(Self::stat("种子", s.total_torrents.to_string(), theme::TEXT))
+                    .child(Self::stat(
+                        "种子",
+                        s.total_torrents.to_string(),
+                        theme::TEXT,
+                    ))
                     .child(Self::stat("匹配", s.matched_count.to_string(), theme::TEXT))
-                    .child(Self::stat("成功", s.succeeded_count.to_string(), theme::GREEN))
+                    .child(Self::stat(
+                        "成功",
+                        s.succeeded_count.to_string(),
+                        theme::GREEN,
+                    ))
                     .child(Self::stat("失败", s.failed_count.to_string(), theme::RED))
                     .child(Self::stat("死种", s.dead_count.to_string(), theme::YELLOW))
                     .child(Self::stat("轮次", s.cycle.to_string(), theme::TEXT_DIM))
-                    .child(Self::stat("模式", if s.mode.is_empty() { "—".into() } else { s.mode.clone() }, theme::TEXT_DIM))
+                    .child(Self::stat(
+                        "模式",
+                        if s.mode.is_empty() {
+                            "—".into()
+                        } else {
+                            s.mode.clone()
+                        },
+                        theme::TEXT_DIM,
+                    ))
                     .child(if s.last_run.is_empty() {
                         Self::stat("上次运行", "—".into(), theme::TEXT_DIM)
                     } else {
@@ -417,7 +437,11 @@ impl Render for Dashboard {
                                 s.sites
                                     .iter()
                                     .map(|site| {
-                                        let (dot, color) = theme::status_dot(site.failed, site.succeeded, site.matched);
+                                        let (dot, color) = theme::status_dot(
+                                            site.failed,
+                                            site.succeeded,
+                                            site.matched,
+                                        );
                                         div()
                                             .flex()
                                             .items_center()
@@ -498,32 +522,37 @@ impl Render for Dashboard {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme::TEXT_FAINT)
-                                    .child(format!(
-                                        "站点范围 · 已选 {} / {}（本轮生效，跑完自动恢复全部）",
-                                        selected_sites.len(),
-                                        site_names.len()
-                                    )),
-                            )
+                            .child(div().text_xs().text_color(theme::TEXT_FAINT).child(format!(
+                                "站点范围 · 已选 {} / {}（本轮生效，跑完自动恢复全部）",
+                                selected_sites.len(),
+                                site_names.len()
+                            )))
                             .child(
                                 div()
                                     .flex()
                                     .gap_1()
-                                    .child(Self::tool_button("全选", "site-pick-all", cx.listener(
-                                        |this, _ev, _w, cx| this.set_all_sites(true, cx),
-                                    )))
-                                    .child(Self::tool_button("清空", "site-pick-none", cx.listener(
-                                        |this, _ev, _w, cx| this.set_all_sites(false, cx),
-                                    )))
-                                    .child(Self::tool_button("收起", "site-pick-close", cx.listener(
-                                        |this, _ev, _w, cx| {
+                                    .child(Self::tool_button(
+                                        "全选",
+                                        "site-pick-all",
+                                        cx.listener(|this, _ev, _w, cx| {
+                                            this.set_all_sites(true, cx)
+                                        }),
+                                    ))
+                                    .child(Self::tool_button(
+                                        "清空",
+                                        "site-pick-none",
+                                        cx.listener(|this, _ev, _w, cx| {
+                                            this.set_all_sites(false, cx)
+                                        }),
+                                    ))
+                                    .child(Self::tool_button(
+                                        "收起",
+                                        "site-pick-close",
+                                        cx.listener(|this, _ev, _w, cx| {
                                             this.picker_open = false;
                                             cx.notify();
-                                        },
-                                    ))),
+                                        }),
+                                    )),
                             ),
                     )
                     .child(
@@ -544,10 +573,22 @@ impl Render for Dashboard {
                                     .py(px(3.))
                                     .rounded_sm()
                                     .border_1()
-                                    .border_color(if selected { theme::ACCENT } else { theme::DIVIDER })
-                                    .bg(if selected { theme::SURFACE } else { theme::INPUT_BG })
+                                    .border_color(if selected {
+                                        theme::ACCENT
+                                    } else {
+                                        theme::DIVIDER
+                                    })
+                                    .bg(if selected {
+                                        theme::SURFACE
+                                    } else {
+                                        theme::INPUT_BG
+                                    })
                                     .text_xs()
-                                    .text_color(if selected { theme::TEXT } else { theme::TEXT_DIM })
+                                    .text_color(if selected {
+                                        theme::TEXT
+                                    } else {
+                                        theme::TEXT_DIM
+                                    })
                                     .hover(|s| s.cursor_pointer())
                                     .child(format!("{} {name}", if selected { "●" } else { "○" }))
                                     .on_mouse_down(
@@ -586,21 +627,27 @@ impl Render for Dashboard {
                                 "act-site-scope",
                                 cx.listener(|this, _ev, _w, cx| this.toggle_picker(cx)),
                             ))
-                            .child(Self::tool_button("同步 Cookie", "act-sync-cookies", cx.listener(
-                                |this, _ev, _w, _cx| {
+                            .child(Self::tool_button(
+                                "同步 Cookie",
+                                "act-sync-cookies",
+                                cx.listener(|this, _ev, _w, _cx| {
                                     this.request_action(GuiAction::SyncCookies);
-                                },
-                            )))
-                            .child(Self::tool_button("死站检测", "act-check-dead", cx.listener(
-                                |this, _ev, _w, _cx| {
+                                }),
+                            ))
+                            .child(Self::tool_button(
+                                "死站检测",
+                                "act-check-dead",
+                                cx.listener(|this, _ev, _w, _cx| {
                                     this.request_action(GuiAction::CheckDead);
-                                },
-                            )))
-                            .child(Self::tool_button("生成周报", "act-weekly-report", cx.listener(
-                                |this, _ev, _w, _cx| {
+                                }),
+                            ))
+                            .child(Self::tool_button(
+                                "生成周报",
+                                "act-weekly-report",
+                                cx.listener(|this, _ev, _w, _cx| {
                                     this.request_action(GuiAction::WeeklyReport);
-                                },
-                            )))
+                                }),
+                            ))
                             .child(
                                 div()
                                     .id("dry-run-toggle")
@@ -608,9 +655,17 @@ impl Render for Dashboard {
                                     .py_1()
                                     .rounded_md()
                                     .text_xs()
-                                    .text_color(if dry_run { theme::YELLOW } else { theme::TEXT_DIM })
+                                    .text_color(if dry_run {
+                                        theme::YELLOW
+                                    } else {
+                                        theme::TEXT_DIM
+                                    })
                                     .hover(|s| s.cursor_pointer().bg(theme::BTN_GHOST_HOVER))
-                                    .child(if dry_run { "演练模式 · 开" } else { "演练模式 · 关" })
+                                    .child(if dry_run {
+                                        "演练模式 · 开"
+                                    } else {
+                                        "演练模式 · 关"
+                                    })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _ev, _w, cx| {
@@ -618,7 +673,8 @@ impl Render for Dashboard {
                                                 s.dry_run = !s.dry_run;
                                                 let now_dry = s.dry_run;
                                                 s.push_log(if now_dry {
-                                                    "[演练模式] 已开启：只查询站点，不添加种子".into()
+                                                    "[演练模式] 已开启：只查询站点，不添加种子"
+                                                        .into()
                                                 } else {
                                                     "[演练模式] 已关闭".into()
                                                 });
@@ -667,7 +723,11 @@ impl Render for Dashboard {
                             .rounded_md()
                             .text_sm()
                             .text_color(theme::TEXT_FAINT)
-                            .hover(|s| s.cursor_pointer().text_color(theme::RED).bg(theme::BTN_GHOST_HOVER))
+                            .hover(|s| {
+                                s.cursor_pointer()
+                                    .text_color(theme::RED)
+                                    .bg(theme::BTN_GHOST_HOVER)
+                            })
                             .child("退出")
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -703,10 +763,20 @@ impl Render for Dashboard {
                             .px_4()
                             .py_1p5()
                             .rounded_md()
-                            .bg(if s.running { theme::DISABLED } else { theme::BTN_PRIMARY })
+                            .bg(if s.running {
+                                theme::DISABLED
+                            } else {
+                                theme::BTN_PRIMARY
+                            })
                             .text_color(theme::TEXT_ON_PRIMARY)
                             .text_sm()
-                            .hover(move |s| if running { s } else { s.cursor_pointer().bg(theme::BTN_PRIMARY_HOVER) })
+                            .hover(move |s| {
+                                if running {
+                                    s
+                                } else {
+                                    s.cursor_pointer().bg(theme::BTN_PRIMARY_HOVER)
+                                }
+                            })
                             .child(if s.running {
                                 "辅种运行中…".to_string()
                             } else {
@@ -754,19 +824,16 @@ impl Dashboard {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(Self::header_button("←", "nav-back-dash", cx.listener(
-                                |this, _ev, _w, cx| {
+                            .child(Self::header_button(
+                                "←",
+                                "nav-back-dash",
+                                cx.listener(|this, _ev, _w, cx| {
                                     this.page = Page::Dashboard;
                                     this.settings = None; // 离开时丢弃，下次进入重新从磁盘加载
                                     cx.notify();
-                                },
-                            )))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(theme::TEXT)
-                                    .child("设置"),
-                            ),
+                                }),
+                            ))
+                            .child(div().text_base().text_color(theme::TEXT).child("设置")),
                     ),
             )
             .child(

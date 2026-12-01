@@ -109,7 +109,10 @@ fn parse_qb_session<'a>(set_cookies: impl Iterator<Item = &'a str>) -> Option<(S
 /// WebAPI 2.16（qB 5.3）把 `skip_checking` 改名为 `seedMode`，旧参数被**静默忽略**；
 /// 两个都发才能同时兼容 4.x/5.x。启动语义同理：`paused` 已废弃为 `stopped`，
 /// 且 qB 全局 `add_stopped_enabled=true` 时，只有显式传 false 才会真正开始做种。
-fn qb_add_toggle_fields(skip_hash_check: bool, auto_start: bool) -> Vec<(&'static str, &'static str)> {
+fn qb_add_toggle_fields(
+    skip_hash_check: bool,
+    auto_start: bool,
+) -> Vec<(&'static str, &'static str)> {
     let mut fields = Vec::with_capacity(4);
     if skip_hash_check {
         fields.push(("skip_checking", "true"));
@@ -155,7 +158,10 @@ impl DownloaderClient {
             if self.qb_auth().is_none() && self.qb_login().await.is_err() {
                 return Err(EngineError::DownloaderConnect);
             }
-            let mut req = self.http.get(&url).timeout(std::time::Duration::from_secs(120));
+            let mut req = self
+                .http
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(120));
             if let Some((name, value)) = self.qb_auth() {
                 req = req.header(name, value);
             }
@@ -245,8 +251,7 @@ impl DownloaderClient {
                             }
                             if matches!(
                                 status,
-                                reqwest::StatusCode::UNAUTHORIZED
-                                    | reqwest::StatusCode::FORBIDDEN
+                                reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
                             ) && attempt == 0
                             {
                                 // 会话过期：重登后重试一次（对齐 qbittorrent-api 行为）
@@ -449,7 +454,11 @@ impl DownloaderClient {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let state = t.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let state = t
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             return Some((save_path, state));
         }
         None

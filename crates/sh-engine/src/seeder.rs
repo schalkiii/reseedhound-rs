@@ -118,12 +118,7 @@ fn is_cancelled(cancel: &Option<Arc<std::sync::atomic::AtomicBool>>) -> bool {
 ///
 /// qB 全局 `add_stopped_enabled=true` 时，即使 add 时显式传 stopped=false，
 /// 个别版本仍可能以 stoppedUP 落库；这里最多补 3 次 resume，每次间隔 0.6s。
-async fn ensure_started(
-    dl: &DownloaderClient,
-    info_hash: &str,
-    file_name: &str,
-    site_name: &str,
-) {
+async fn ensure_started(dl: &DownloaderClient, info_hash: &str, file_name: &str, site_name: &str) {
     if !matches!(dl.conn_kind(), DownloaderKind::Qbittorrent) {
         return;
     }
@@ -1172,10 +1167,7 @@ impl ReseedEngine {
                 }
                 // setdefault 语义：同站点只保留最先收到的凭据错误原因
                 for (site, reason) in outcome.credential_failures {
-                    stats
-                        .credential_failures
-                        .entry(site)
-                        .or_insert(reason);
+                    stats.credential_failures.entry(site).or_insert(reason);
                 }
             }
             entries_done += 1;
@@ -1254,8 +1246,7 @@ impl ReseedEngine {
             // 源种子状态前置检查（对齐 Python Jackett 分支 get_torrent_info）：
             // 源种子不存在 / 正在下载中直接跳过；同时取 save_path。
             let Some(d) = dl.as_ref() else { continue };
-            let Some((source_save_path, source_state)) =
-                d.qb_torrent_info(&t.info_hash).await
+            let Some((source_save_path, source_state)) = d.qb_torrent_info(&t.info_hash).await
             else {
                 continue;
             };
@@ -1264,13 +1255,7 @@ impl ReseedEngine {
             }
             let save_path = Some(source_save_path.as_str()).filter(|p| !p.is_empty());
             let outcome = d
-                .add_torrent_bytes(
-                    &torrent_data,
-                    false,
-                    true,
-                    Some(tag.as_str()),
-                    save_path,
-                )
+                .add_torrent_bytes(&torrent_data, false, true, Some(tag.as_str()), save_path)
                 .await;
             match outcome {
                 crate::downloader::AddOutcome::Success => {

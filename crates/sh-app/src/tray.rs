@@ -72,11 +72,7 @@ fn tray_icon() -> Result<tray_icon::Icon, Box<dyn std::error::Error>> {
             let alpha = ((1.05 - dist) / 0.1).clamp(0.0, 1.0);
             // 深空渐变底：左上深藏青 → 右下深蓝
             let t = (nx + ny + 2.0) / 4.0;
-            let (mut r, mut g, mut b) = (
-                16.0 + t * 12.0,
-                20.0 + t * 16.0,
-                40.0 + t * 40.0,
-            );
+            let (mut r, mut g, mut b) = (16.0 + t * 12.0, 20.0 + t * 16.0, 40.0 + t * 40.0);
             // 中心种子形（十字加圆心）
             let cx = nx.abs();
             let cy = ny.abs();

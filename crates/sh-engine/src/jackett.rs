@@ -509,10 +509,7 @@ impl JackettClient {
         self.stats.lock().await.searched_count += 1;
 
         if results.is_empty() {
-            tracing::info!(
-                "  [Jackett] 搜索=0 条: {}",
-                char_prefix(torrent_name, 40)
-            );
+            tracing::info!("  [Jackett] 搜索=0 条: {}", char_prefix(torrent_name, 40));
             return None;
         }
         let matched = filter_by_size(results, torrent_size);

@@ -14,8 +14,8 @@ use std::sync::Arc;
 use clap::{Parser, Subcommand};
 use sh_core::config::Config;
 use sh_engine::feishu::FeishuNotifier;
-use sh_engine::seeder::{ReseedEngine, RunOptions};
 use sh_engine::scheduler::ReseedScheduler;
+use sh_engine::seeder::{ReseedEngine, RunOptions};
 
 #[derive(Parser, Debug)]
 #[command(name = "reseedhound", about = "ReseedHound RS - PT 辅种引擎")]
@@ -173,15 +173,11 @@ async fn main() -> anyhow::Result<()> {
             if upgraded {
                 tracing::info!("scheduler.enabled=true，自动切换为定时运行模式");
             }
-            let run_scheduled =
-                matches!(command, Command::Schedule) || matches!(command, Command::Reseed) && config.scheduler_enabled();
+            let run_scheduled = matches!(command, Command::Schedule)
+                || matches!(command, Command::Reseed) && config.scheduler_enabled();
             // 定时模式长驻，不裁剪历史日志；一次性运行仅保留最近 3 次
             let keep_runs: i64 = if run_scheduled { 0 } else { 3 };
-            sh_core::log_setup::setup_logging(
-                &config.log_level(),
-                &config.log_file(),
-                keep_runs,
-            );
+            sh_core::log_setup::setup_logging(&config.log_level(), &config.log_file(), keep_runs);
             return dispatch_run(&cli, command, run_scheduled, config).await;
         }
     }
@@ -222,7 +218,9 @@ async fn run_once(cli: &Cli, config: Arc<Config>) -> anyhow::Result<()> {
         ) {
             notifier.send_report_card(&stats).await;
             if !stats.credential_failures.is_empty() {
-                notifier.send_credential_alert(&stats.credential_failures).await;
+                notifier
+                    .send_credential_alert(&stats.credential_failures)
+                    .await;
             }
         }
     }
@@ -245,15 +243,7 @@ async fn dispatch(cli: &Cli, command: Command) -> anyhow::Result<()> {
             cookiecloud_url,
             cookiecloud_uuid,
             cookiecloud_password,
-        } => {
-            cmd_sync_cookies(
-                cli,
-                cookiecloud_url,
-                cookiecloud_uuid,
-                cookiecloud_password,
-            )
-            .await
-        }
+        } => cmd_sync_cookies(cli, cookiecloud_url, cookiecloud_uuid, cookiecloud_password).await,
         Command::WeeklyReport {
             log,
             sites,
@@ -276,7 +266,8 @@ async fn dispatch(cli: &Cli, command: Command) -> anyhow::Result<()> {
             )
             .await;
         }
-        Command::Gui => {            // 双击 reseedhound.exe（无参数）时走这里：拉起 GUI 进程后本进程退出。
+        Command::Gui => {
+            // 双击 reseedhound.exe（无参数）时走这里：拉起 GUI 进程后本进程退出。
             // 不在 CLI 进程内直接跑 GPUI，避免 tokio 主线程与 GPUI 事件循环冲突。
             let exe_dir = std::env::current_exe()
                 .ok()
@@ -370,19 +361,15 @@ async fn cmd_sync_cookies(
         }
     }
 }
-async fn cmd_check_dead(
-    cli: &Cli,
-    apply: bool,
-    savept_url: Option<String>,
-) -> anyhow::Result<()> {
+async fn cmd_check_dead(cli: &Cli, apply: bool, savept_url: Option<String>) -> anyhow::Result<()> {
     use sh_engine::savept;
 
     let config = load_config(cli)?;
     let base_url = savept_url.unwrap_or_else(|| config.savept_url());
     let timeout = config.savept_timeout();
 
-    let local_sites = savept::load_local_sites(&cli.sites_path, true)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let local_sites =
+        savept::load_local_sites(&cli.sites_path, true).map_err(|e| anyhow::anyhow!("{e}"))?;
 
     tracing::info!(
         "拉取 savept.icu 死亡名单并对照 {} 个启用中的本地站点...",

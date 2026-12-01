@@ -91,15 +91,31 @@ impl SettingsPage {
         let feishu = store.load_feishu_form().unwrap_or_default();
         let cc = store.load_cookiecloud_form().unwrap_or_default();
         let jackett = store.load_jackett_form().unwrap_or_default();
-        let (log_level, log_file) = store.load_log_form().unwrap_or_else(|_| ("INFO".into(), "logs/reseed.log".into()));
+        let (log_level, log_file) = store
+            .load_log_form()
+            .unwrap_or_else(|_| ("INFO".into(), "logs/reseed.log".into()));
         let config_text = store.read_config_text().unwrap_or_default();
         let parsed: serde_yaml::Value =
             serde_yaml::from_str(&config_text).unwrap_or(serde_yaml::Value::Null);
-        let sched = parsed.get("scheduler").cloned().unwrap_or(serde_yaml::Value::Null);
-        let global = parsed.get("global").cloned().unwrap_or(serde_yaml::Value::Null);
+        let sched = parsed
+            .get("scheduler")
+            .cloned()
+            .unwrap_or(serde_yaml::Value::Null);
+        let global = parsed
+            .get("global")
+            .cloned()
+            .unwrap_or(serde_yaml::Value::Null);
         let gget = |k: &str, d: &str| -> String {
-            global.get(k).and_then(|v| v.as_str()).map(|s| s.to_string())
-                .or_else(|| global.get(k).and_then(|v| v.as_i64()).map(|n| n.to_string()))
+            global
+                .get(k)
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    global
+                        .get(k)
+                        .and_then(|v| v.as_i64())
+                        .map(|n| n.to_string())
+                })
                 .unwrap_or_else(|| d.to_string())
         };
 
@@ -109,7 +125,12 @@ impl SettingsPage {
                 let name = cx.new(|cx| TextInput::new(cx, "站点名", &form.name, false));
                 let url = cx.new(|cx| TextInput::new(cx, "https://…", &form.url, false));
                 let passkey = cx.new(|cx| TextInput::new(cx, "passkey", &form.passkey, true));
-                SiteRow { form, name, url, passkey }
+                SiteRow {
+                    form,
+                    name,
+                    url,
+                    passkey,
+                }
             })
             .collect();
 
@@ -127,10 +148,23 @@ impl SettingsPage {
             dl_auto_start: dl.auto_start.unwrap_or(true),
             sites: site_rows,
             site_filter: input("搜索站点名 / 域名", "", cx),
-            sched_enabled: sched.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
-            sched_interval: input("360", &sched.get("interval_minutes")
-                .and_then(|v| v.as_f64()).map(|n| format!("{n}")).unwrap_or_default(), cx),
-            sched_run_on_start: sched.get("run_on_start").and_then(|v| v.as_bool()).unwrap_or(true),
+            sched_enabled: sched
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            sched_interval: input(
+                "360",
+                &sched
+                    .get("interval_minutes")
+                    .and_then(|v| v.as_f64())
+                    .map(|n| format!("{n}"))
+                    .unwrap_or_default(),
+                cx,
+            ),
+            sched_run_on_start: sched
+                .get("run_on_start")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
             glob_concurrency: input("20", &gget("concurrency", "20"), cx),
             glob_batch: input("100", &gget("batch_size", "100"), cx),
             glob_mode: input("pieces_hash", &gget("mode", "pieces_hash"), cx),
@@ -166,14 +200,22 @@ impl SettingsPage {
             .py(px(2.))
             .rounded_sm()
             .text_xs()
-            .text_color(if disabled { theme::TRANSPARENT } else { theme::TEXT_FAINT })
+            .text_color(if disabled {
+                theme::TRANSPARENT
+            } else {
+                theme::TEXT_FAINT
+            })
             .hover(move |s| {
                 if disabled {
                     s
                 } else if danger {
-                    s.cursor_pointer().text_color(theme::RED).bg(theme::BTN_GHOST_HOVER)
+                    s.cursor_pointer()
+                        .text_color(theme::RED)
+                        .bg(theme::BTN_GHOST_HOVER)
                 } else {
-                    s.cursor_pointer().text_color(theme::TEXT).bg(theme::BTN_GHOST_HOVER)
+                    s.cursor_pointer()
+                        .text_color(theme::TEXT)
+                        .bg(theme::BTN_GHOST_HOVER)
                 }
             })
             .child(label.to_string())
@@ -186,9 +228,19 @@ impl SettingsPage {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_sm().text_color(theme::TEXT_DIM).child(label.to_string()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme::TEXT_DIM)
+                    .child(label.to_string()),
+            )
             .child(input.clone())
-            .children(hint.map(|h| div().text_xs().text_color(theme::TEXT_DIM).child(h.to_string())))
+            .children(hint.map(|h| {
+                div()
+                    .text_xs()
+                    .text_color(theme::TEXT_DIM)
+                    .child(h.to_string())
+            }))
             .into_any_element()
     }
 
@@ -206,8 +258,18 @@ impl SettingsPage {
             .text_sm()
             .text_color(if active { theme::TEXT } else { theme::TEXT_DIM })
             .border_b_2()
-            .border_color(if active { theme::ACCENT } else { theme::TRANSPARENT })
-            .hover(|s| if active { s } else { s.cursor_pointer().text_color(theme::TEXT) })
+            .border_color(if active {
+                theme::ACCENT
+            } else {
+                theme::TRANSPARENT
+            })
+            .hover(|s| {
+                if active {
+                    s
+                } else {
+                    s.cursor_pointer().text_color(theme::TEXT)
+                }
+            })
             .child(label.to_string())
             .on_mouse_down(
                 MouseButton::Left,
@@ -236,7 +298,14 @@ impl SettingsPage {
             .items_center()
             .px(px(2.));
         if on {
-            track_div.child(div().ml_auto().w(px(12.)).h(px(12.)).rounded_full().bg(knob))
+            track_div.child(
+                div()
+                    .ml_auto()
+                    .w(px(12.))
+                    .h(px(12.))
+                    .rounded_full()
+                    .bg(knob),
+            )
         } else {
             track_div.child(div().w(px(12.)).h(px(12.)).rounded_full().bg(knob))
         }
@@ -255,9 +324,22 @@ impl SettingsPage {
             .items_center()
             .gap_4()
             .child(
-                div().flex().flex_col().gap_1()
-                    .child(div().text_sm().text_color(theme::TEXT).child(label.to_string()))
-                    .child(div().text_xs().text_color(theme::TEXT_FAINT).child(hint.to_string())),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme::TEXT)
+                            .child(label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::TEXT_FAINT)
+                            .child(hint.to_string()),
+                    ),
             )
             .child(
                 div()
@@ -298,7 +380,10 @@ impl SettingsPage {
         }
         let mode = self.glob_mode.read(cx).value();
         if !matches!(mode.as_str(), "pieces_hash" | "jackett" | "both") {
-            self.status = Some((format!("辅种模式仅支持 pieces_hash / jackett / both（当前: {mode}）"), false));
+            self.status = Some((
+                format!("辅种模式仅支持 pieces_hash / jackett / both（当前: {mode}）"),
+                false,
+            ));
             cx.notify();
             return;
         }
@@ -334,11 +419,18 @@ impl SettingsPage {
                 self.store.save_sites(&forms)?;
             }
             // 调度 & 全局
-            let interval: f64 = self.sched_interval.read(cx).value().parse().unwrap_or(360.0);
-            self.store.save_scheduler(self.sched_enabled, interval, self.sched_run_on_start)?;
+            let interval: f64 = self
+                .sched_interval
+                .read(cx)
+                .value()
+                .parse()
+                .unwrap_or(360.0);
+            self.store
+                .save_scheduler(self.sched_enabled, interval, self.sched_run_on_start)?;
             let concurrency: usize = self.glob_concurrency.read(cx).value().parse().unwrap_or(20);
             let batch: usize = self.glob_batch.read(cx).value().parse().unwrap_or(100);
-            self.store.save_global(concurrency, batch, &self.glob_mode.read(cx).value())?;
+            self.store
+                .save_global(concurrency, batch, &self.glob_mode.read(cx).value())?;
             // 通知 / CookieCloud / Jackett / 日志
             let feishu = FeishuForm {
                 webhook_url: self.feishu_webhook.read(cx).value(),
@@ -361,9 +453,17 @@ impl SettingsPage {
             };
             self.store.save_jackett(&jackett)?;
             let level = self.log_level.read(cx).value();
-            let level = if level.trim().is_empty() { "INFO".to_string() } else { level };
+            let level = if level.trim().is_empty() {
+                "INFO".to_string()
+            } else {
+                level
+            };
             let file = self.log_file.read(cx).value();
-            let file = if file.trim().is_empty() { "logs/reseed.log".to_string() } else { file };
+            let file = if file.trim().is_empty() {
+                "logs/reseed.log".to_string()
+            } else {
+                file
+            };
             self.store.save_log(&level, &file)?;
             Ok(())
         })();
@@ -371,10 +471,7 @@ impl SettingsPage {
         match result {
             Ok(()) => {
                 self.status = Some(if sched_changed {
-                    (
-                        "已保存。调度开关与间隔变更实时生效".into(),
-                        true,
-                    )
+                    ("已保存。调度开关与间隔变更实时生效".into(), true)
                 } else {
                     ("已保存，下一轮辅种自动生效".into(), true)
                 })
@@ -405,10 +502,28 @@ impl Render for SettingsPage {
                     .border_b_1()
                     .border_color(theme::DIVIDER)
                     .children(vec![
-                        Self::tab_button("下载器", tab == Tab::Downloader, "tab-dl", Tab::Downloader, cx),
+                        Self::tab_button(
+                            "下载器",
+                            tab == Tab::Downloader,
+                            "tab-dl",
+                            Tab::Downloader,
+                            cx,
+                        ),
                         Self::tab_button("站点", tab == Tab::Sites, "tab-sites", Tab::Sites, cx),
-                        Self::tab_button("调度与全局", tab == Tab::Scheduler, "tab-sched", Tab::Scheduler, cx),
-                        Self::tab_button("通知与集成", tab == Tab::Notify, "tab-notify", Tab::Notify, cx),
+                        Self::tab_button(
+                            "调度与全局",
+                            tab == Tab::Scheduler,
+                            "tab-sched",
+                            Tab::Scheduler,
+                            cx,
+                        ),
+                        Self::tab_button(
+                            "通知与集成",
+                            tab == Tab::Notify,
+                            "tab-notify",
+                            Tab::Notify,
+                            cx,
+                        ),
                     ]),
             )
             // 内容区（滚动）
@@ -430,15 +545,32 @@ impl Render for SettingsPage {
                             .gap_4()
                             .children(match tab {
                                 Tab::Downloader => vec![
-                                    Self::field_row("下载器类型（qbittorrent / transmission）", &self.dl_type, None),
-                                    div().flex().gap_3()
-                                        .child(div().flex_1().child(Self::field_row("地址", &self.dl_host, None)))
-                                        .child(div().w_32().child(Self::field_row("端口", &self.dl_port, None)))
+                                    Self::field_row(
+                                        "下载器类型（qbittorrent / transmission）",
+                                        &self.dl_type,
+                                        None,
+                                    ),
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .child(div().flex_1().child(Self::field_row(
+                                            "地址",
+                                            &self.dl_host,
+                                            None,
+                                        )))
+                                        .child(div().w_32().child(Self::field_row(
+                                            "端口",
+                                            &self.dl_port,
+                                            None,
+                                        )))
                                         .into_any_element(),
                                     Self::field_row("用户名", &self.dl_user, None),
                                     Self::field_row("密码", &self.dl_pass, None),
-                                    Self::field_row("种子目录", &self.dl_dir,
-                                        Some("保存后下一轮辅种生效（无需重启）")),
+                                    Self::field_row(
+                                        "种子目录",
+                                        &self.dl_dir,
+                                        Some("保存后下一轮辅种生效（无需重启）"),
+                                    ),
                                     Self::field_row("添加种子标签（tag）", &self.dl_tag, None),
                                     Self::toggle_row(
                                         "跳过哈希校验",
@@ -463,15 +595,26 @@ impl Render for SettingsPage {
                                 ],
                                 Tab::Sites => {
                                     // 快速筛选：按名称/域名子串过滤（保存仍作用于全量表单）
-                                    let query = self.site_filter.read(cx).value().trim().to_lowercase();
+                                    let query =
+                                        self.site_filter.read(cx).value().trim().to_lowercase();
                                     let matched: Vec<usize> = self
                                         .sites
                                         .iter()
                                         .enumerate()
                                         .filter(|(_, row)| {
                                             query.is_empty()
-                                                || row.name.read(cx).value().to_lowercase().contains(&query)
-                                                || row.url.read(cx).value().to_lowercase().contains(&query)
+                                                || row
+                                                    .name
+                                                    .read(cx)
+                                                    .value()
+                                                    .to_lowercase()
+                                                    .contains(&query)
+                                                || row
+                                                    .url
+                                                    .read(cx)
+                                                    .value()
+                                                    .to_lowercase()
+                                                    .contains(&query)
                                         })
                                         .map(|(idx, _)| idx)
                                         .collect();
@@ -489,7 +632,11 @@ impl Render for SettingsPage {
                                                     .flex_none()
                                                     .text_xs()
                                                     .text_color(theme::TEXT_FAINT)
-                                                    .child(format!("{} / {} 个", matched.len(), total)),
+                                                    .child(format!(
+                                                        "{} / {} 个",
+                                                        matched.len(),
+                                                        total
+                                                    )),
                                             )
                                             .into_any_element(),
                                         // 列头（与行内控件同宽，紧凑对齐）
@@ -542,12 +689,17 @@ impl Render for SettingsPage {
                                                         .child(Self::switch(enabled))
                                                         .on_mouse_down(
                                                             MouseButton::Left,
-                                                            cx.listener(move |this, _ev, _w, cx| {
-                                                                if let Some(r) = this.sites.get_mut(idx) {
-                                                                    r.form.enabled = !r.form.enabled;
-                                                                }
-                                                                cx.notify();
-                                                            }),
+                                                            cx.listener(
+                                                                move |this, _ev, _w, cx| {
+                                                                    if let Some(r) =
+                                                                        this.sites.get_mut(idx)
+                                                                    {
+                                                                        r.form.enabled =
+                                                                            !r.form.enabled;
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            ),
                                                         ),
                                                 )
                                                 .child(
@@ -561,36 +713,44 @@ impl Render for SettingsPage {
                                                             ("site-up", idx),
                                                             idx == 0,
                                                             false,
-                                                            cx.listener(move |this, _ev, _w, cx| {
-                                                                if idx > 0 {
-                                                                    this.sites.swap(idx, idx - 1);
-                                                                    cx.notify();
-                                                                }
-                                                            }),
+                                                            cx.listener(
+                                                                move |this, _ev, _w, cx| {
+                                                                    if idx > 0 {
+                                                                        this.sites
+                                                                            .swap(idx, idx - 1);
+                                                                        cx.notify();
+                                                                    }
+                                                                },
+                                                            ),
                                                         ))
                                                         .child(Self::mini_button(
                                                             "↓",
                                                             ("site-down", idx),
                                                             idx + 1 >= total,
                                                             false,
-                                                            cx.listener(move |this, _ev, _w, cx| {
-                                                                if idx + 1 < this.sites.len() {
-                                                                    this.sites.swap(idx, idx + 1);
-                                                                    cx.notify();
-                                                                }
-                                                            }),
+                                                            cx.listener(
+                                                                move |this, _ev, _w, cx| {
+                                                                    if idx + 1 < this.sites.len() {
+                                                                        this.sites
+                                                                            .swap(idx, idx + 1);
+                                                                        cx.notify();
+                                                                    }
+                                                                },
+                                                            ),
                                                         ))
                                                         .child(Self::mini_button(
                                                             "×",
                                                             ("site-del", idx),
                                                             false,
                                                             true,
-                                                            cx.listener(move |this, _ev, _w, cx| {
-                                                                if idx < this.sites.len() {
-                                                                    this.sites.remove(idx);
-                                                                }
-                                                                cx.notify();
-                                                            }),
+                                                            cx.listener(
+                                                                move |this, _ev, _w, cx| {
+                                                                    if idx < this.sites.len() {
+                                                                        this.sites.remove(idx);
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            ),
                                                         )),
                                                 )
                                                 .into_any_element(),
@@ -606,18 +766,39 @@ impl Render for SettingsPage {
                                             .rounded_md()
                                             .text_sm()
                                             .text_color(theme::TEXT_DIM)
-                                            .hover(|s| s.cursor_pointer().text_color(theme::TEXT).bg(theme::BTN_GHOST_HOVER))
+                                            .hover(|s| {
+                                                s.cursor_pointer()
+                                                    .text_color(theme::TEXT)
+                                                    .bg(theme::BTN_GHOST_HOVER)
+                                            })
                                             .child("+ 新增站点")
-                                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _ev, _w, cx| {
-                                                let name = cx.new(|cx| TextInput::new(cx, "站点名", "", false));
-                                                let url = cx.new(|cx| TextInput::new(cx, "https://…", "", false));
-                                                let passkey = cx.new(|cx| TextInput::new(cx, "passkey", "", true));
-                                                this.sites.push(SiteRow {
-                                                    form: SiteForm { name: String::new(), url: String::new(), passkey: String::new(), api_url: String::new(), enabled: true },
-                                                    name, url, passkey,
-                                                });
-                                                cx.notify();
-                                            }))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _ev, _w, cx| {
+                                                    let name = cx.new(|cx| {
+                                                        TextInput::new(cx, "站点名", "", false)
+                                                    });
+                                                    let url = cx.new(|cx| {
+                                                        TextInput::new(cx, "https://…", "", false)
+                                                    });
+                                                    let passkey = cx.new(|cx| {
+                                                        TextInput::new(cx, "passkey", "", true)
+                                                    });
+                                                    this.sites.push(SiteRow {
+                                                        form: SiteForm {
+                                                            name: String::new(),
+                                                            url: String::new(),
+                                                            passkey: String::new(),
+                                                            api_url: String::new(),
+                                                            enabled: true,
+                                                        },
+                                                        name,
+                                                        url,
+                                                        passkey,
+                                                    });
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .into_any_element(),
                                     );
                                     rows
@@ -647,21 +828,39 @@ impl Render for SettingsPage {
                                     div().h_px().bg(theme::DIVIDER).into_any_element(),
                                     Self::field_row("站点查询并发数", &self.glob_concurrency, None),
                                     Self::field_row("API 批量大小", &self.glob_batch, None),
-                                    Self::field_row("辅种模式（pieces_hash / jackett / both）", &self.glob_mode, None),
+                                    Self::field_row(
+                                        "辅种模式（pieces_hash / jackett / both）",
+                                        &self.glob_mode,
+                                        None,
+                                    ),
                                     div().h_px().bg(theme::DIVIDER).into_any_element(),
-                                    Self::field_row("日志级别（DEBUG / INFO / WARN / ERROR）", &self.log_level,
-                                        Some("重启程序后生效")),
+                                    Self::field_row(
+                                        "日志级别（DEBUG / INFO / WARN / ERROR）",
+                                        &self.log_level,
+                                        Some("重启程序后生效"),
+                                    ),
                                     Self::field_row("日志文件路径", &self.log_file, None),
                                 ],
                                 Tab::Notify => vec![
                                     // 飞书
-                                    div().text_xs().text_color(theme::TEXT_FAINT).child("飞书通知").into_any_element(),
-                                    Self::field_row("Webhook URL", &self.feishu_webhook,
-                                        Some("留空则不推送")),
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::TEXT_FAINT)
+                                        .child("飞书通知")
+                                        .into_any_element(),
+                                    Self::field_row(
+                                        "Webhook URL",
+                                        &self.feishu_webhook,
+                                        Some("留空则不推送"),
+                                    ),
                                     Self::field_row("签名校验 Secret", &self.feishu_secret, None),
                                     div().h_px().bg(theme::DIVIDER).into_any_element(),
                                     // CookieCloud
-                                    div().text_xs().text_color(theme::TEXT_FAINT).child("COOKIECLOUD 同步").into_any_element(),
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::TEXT_FAINT)
+                                        .child("COOKIECLOUD 同步")
+                                        .into_any_element(),
                                     Self::toggle_row(
                                         "启用 CookieCloud",
                                         "每轮辅种开始前自动同步站点 Cookie",
@@ -677,7 +876,11 @@ impl Render for SettingsPage {
                                     Self::field_row("解密密码", &self.cc_pass, None),
                                     div().h_px().bg(theme::DIVIDER).into_any_element(),
                                     // Jackett
-                                    div().text_xs().text_color(theme::TEXT_FAINT).child("JACKETT（jackett / both 模式）").into_any_element(),
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::TEXT_FAINT)
+                                        .child("JACKETT（jackett / both 模式）")
+                                        .into_any_element(),
                                     Self::toggle_row(
                                         "启用 Jackett",
                                         "辅种模式为 jackett / both 时生效",
@@ -690,9 +893,19 @@ impl Render for SettingsPage {
                                     ),
                                     Self::field_row("服务地址", &self.jackett_url, None),
                                     Self::field_row("API Key", &self.jackett_apikey, None),
-                                    div().flex().gap_3()
-                                        .child(div().w_32().child(Self::field_row("并发数", &self.jackett_concurrency, None)))
-                                        .child(div().w_32().child(Self::field_row("超时（秒）", &self.jackett_timeout, None)))
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .child(div().w_32().child(Self::field_row(
+                                            "并发数",
+                                            &self.jackett_concurrency,
+                                            None,
+                                        )))
+                                        .child(div().w_32().child(Self::field_row(
+                                            "超时（秒）",
+                                            &self.jackett_timeout,
+                                            None,
+                                        )))
                                         .into_any_element(),
                                 ],
                             }),
@@ -724,9 +937,12 @@ impl Render for SettingsPage {
                             .text_sm()
                             .hover(|s| s.cursor_pointer().bg(theme::BTN_PRIMARY_HOVER))
                             .child("保存全部")
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _ev, _w, cx| {
-                                this.save_all(cx);
-                            })),
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.save_all(cx);
+                                }),
+                            ),
                     ),
             )
     }
