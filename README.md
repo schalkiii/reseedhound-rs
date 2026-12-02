@@ -80,3 +80,4 @@ crates/
 - [docs/GUI-FIX-2026-11-16.md](docs/GUI-FIX-2026-11-16.md) — GUI 交互与布局修复记录
 - [docs/PERF-2026-11-17.md](docs/PERF-2026-11-17.md) — 文件日志与热路径性能实测
 - [docs/BENCHMARK.md](docs/BENCHMARK.md) — 与 Python 版性能对比
+- [docs/RELEASE.md](docs/RELEASE.md) — 本机出 release 包的步骤与产物标记
