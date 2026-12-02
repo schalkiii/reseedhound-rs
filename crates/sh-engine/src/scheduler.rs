@@ -62,13 +62,17 @@ pub struct CycleReport {
 }
 
 impl ReseedScheduler {
+    /// `config_path` 必填：每轮 `reload_config` / CookieCloud 同步后都要从磁盘重读，
+    /// 必须与调用方实际加载的是同一个文件——早前缺省成 "config.yaml"，
+    /// 导致 `--config other.yaml` 的定时任务每轮静默读错配置。
     pub fn new(
         config: Arc<Config>,
+        config_path: impl Into<String>,
         run_options: RunOptions,
         stop: tokio::sync::watch::Receiver<bool>,
     ) -> Self {
         Self {
-            config_path: "config.yaml".to_string(),
+            config_path: config_path.into(),
             config,
             run_options,
             options_provider: None,
@@ -77,12 +81,6 @@ impl ReseedScheduler {
             on_report: None,
             on_cycle_start: None,
         }
-    }
-
-    /// 指定 config.yaml 路径（CookieCloud 同步后重建 Config 用）。
-    pub fn with_config_path(mut self, path: &str) -> Self {
-        self.config_path = path.to_string();
-        self
     }
 
     /// 每轮前置：从 CookieCloud 同步站点 Cookie（受 cookiecloud.enabled 控制）。
@@ -385,7 +383,12 @@ mod tests {
             Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap(),
         );
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let mut scheduler = ReseedScheduler::new(config, RunOptions::default(), rx);
+        let mut scheduler = ReseedScheduler::new(
+            config,
+            cfg_path.to_str().unwrap(),
+            RunOptions::default(),
+            rx,
+        );
 
         // 立即发停止信号：run() 应快速返回而非进入循环
         tx.send(true).unwrap();
@@ -394,5 +397,44 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_secs(2), scheduler.run()).await;
         assert!(result.is_ok(), "scheduler should exit promptly");
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    /// 定时模式每轮重读的必须是调用方指定的那份配置。
+    /// 回归 2026-12-02 前缺省 "config.yaml" 导致的静默换配置问题。
+    #[tokio::test]
+    async fn reload_reads_the_given_config_path() {
+        let dir = std::env::temp_dir().join(format!(
+            "sh_sched_path_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("alt.yaml");
+        let sites = dir.join("sites.yaml");
+        std::fs::write(
+            &cfg,
+            "global: {mode: pieces_hash}\nscheduler: {enabled: false}\n",
+        )
+        .unwrap();
+        std::fs::write(&sites, "sites: []\n").unwrap();
+
+        let config =
+            Arc::new(Config::load(cfg.to_str().unwrap(), sites.to_str().unwrap()).unwrap());
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let scheduler =
+            ReseedScheduler::new(config, cfg.to_str().unwrap(), RunOptions::default(), rx);
+
+        // 改盘上内容：reload 必须读 alt.yaml，而不是工作目录下的 config.yaml
+        std::fs::write(
+            &cfg,
+            "global: {mode: jackett}\nscheduler: {enabled: false}\n",
+        )
+        .unwrap();
+        assert_eq!(scheduler.reload_config().operation_mode(), "jackett");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

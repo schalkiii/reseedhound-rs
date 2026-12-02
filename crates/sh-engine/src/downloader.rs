@@ -48,12 +48,6 @@ pub struct DownloaderClient {
     qb_session: std::sync::Mutex<Option<(String, String)>>,
 }
 
-/// 下载结果：添加的任务 hash + 初始状态。
-#[derive(Debug, Clone)]
-pub struct AddResult {
-    pub info_hashes: Vec<String>,
-}
-
 /// `torrents/add` 结果分类。
 ///
 /// qB 5.2+ 对「目标已存在」返回 409 Conflict（实测 qB 5.3.0），与真实失败
@@ -365,67 +359,6 @@ impl DownloaderClient {
         Some((reqwest::header::COOKIE, header))
     }
 
-    /// qB 添加种子：文件路径形式（skip_checking 即 Python skip_hash_check / seedMode）。
-    pub async fn qb_add_torrent_file(
-        &self,
-        torrent_path: &str,
-        skip_hash_check: bool,
-        auto_start: bool,
-        tag: Option<&str>,
-    ) -> Result<AddResult, EngineError> {
-        if self.qb_auth().is_none() {
-            self.qb_login().await?;
-        }
-        let url = format!("{}/api/v2/torrents/add", self.base_url());
-        let file_bytes = match std::fs::read(torrent_path) {
-            Ok(b) => b,
-            Err(_) => return Err(EngineError::DownloaderConnect),
-        };
-
-        let mut form = reqwest::multipart::Form::new().part(
-            "torrents",
-            reqwest::multipart::Part::bytes(file_bytes).file_name(
-                std::path::Path::new(torrent_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "t.torrent".into()),
-            ),
-        );
-        for (key, value) in qb_add_toggle_fields(skip_hash_check, auto_start) {
-            form = form.text(key, value);
-        }
-        if let Some(tag) = tag {
-            if !tag.is_empty() {
-                form = form.text("tags", tag.to_string());
-            }
-        }
-
-        let mut req = self.http.post(&url).multipart(form);
-        if let Some((name, value)) = self.qb_auth() {
-            req = req.header(name, value);
-        }
-        let resp = req
-            .send()
-            .await
-            .map_err(|_| EngineError::DownloaderConnect)?;
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        if !is_qb_add_success(status, &body) {
-            return Err(EngineError::DownloaderConnect);
-        }
-        // qB add 接口不返回 hash；用解析 info_hash 由调用方提供
-        Ok(AddResult {
-            info_hashes: vec![],
-        })
-    }
-
-    /// qB 查询种子状态（pausedUP = 做种完成）。
-    pub async fn qb_torrent_status(&self, info_hash: &str) -> Option<String> {
-        self.qb_torrent_info(info_hash)
-            .await
-            .map(|(_, state)| state)
-    }
-
     /// qB 查询种子保存路径与状态（源种子状态前置检查 + save_path 传递用）。
     /// 对齐 Python get_torrent_info：返回 (save_path, state)，种子不存在返回 None。
     pub async fn qb_torrent_info(&self, info_hash: &str) -> Option<(String, String)> {
@@ -480,49 +413,6 @@ impl DownloaderClient {
         }
     }
 
-    /// TR：torrent-add（paused = !auto_start）。
-    pub async fn tr_add_torrent_file(
-        &self,
-        torrent_path: &str,
-        auto_start: bool,
-        _tag: Option<&str>,
-    ) -> Result<AddResult, EngineError> {
-        let file_bytes = std::fs::read(torrent_path).map_err(|_| EngineError::DownloaderConnect)?;
-        let b64 = {
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD.encode(file_bytes)
-        };
-        let body = json!({
-            "method": "torrent-add",
-            "arguments": {
-                "metainfo": b64,
-                "paused": !auto_start,
-            }
-        });
-        let url = format!("{}/transmission/rpc", self.base_url());
-        // TR 需要 X-Transmission-Session-Id：409 响应头里拿
-        let session_id = self.tr_session_id().await?;
-        let resp = self
-            .http
-            .post(&url)
-            .header("X-Transmission-Session-Id", &session_id)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|_| EngineError::DownloaderConnect)?;
-        let v: Value = resp
-            .json()
-            .await
-            .map_err(|_| EngineError::DownloaderConnect)?;
-        if v.get("result").and_then(|r| r.as_str()) == Some("success") {
-            Ok(AddResult {
-                info_hashes: vec![],
-            })
-        } else {
-            Err(EngineError::DownloaderConnect)
-        }
-    }
-
     async fn tr_session_id(&self) -> Result<String, EngineError> {
         let url = format!("{}/transmission/rpc", self.base_url());
         let resp = self
@@ -540,26 +430,6 @@ impl DownloaderClient {
             return Ok(sid.to_string());
         }
         Err(EngineError::DownloaderConnect)
-    }
-
-    /// 统一入口：按类型分派。
-    pub async fn add_torrent_file(
-        &self,
-        torrent_path: &str,
-        skip_hash_check: bool,
-        auto_start: bool,
-        tag: Option<&str>,
-    ) -> Result<AddResult, EngineError> {
-        match self.conn.kind {
-            DownloaderKind::Qbittorrent => {
-                self.qb_add_torrent_file(torrent_path, skip_hash_check, auto_start, tag)
-                    .await
-            }
-            DownloaderKind::Transmission => {
-                self.tr_add_torrent_file(torrent_path, auto_start, tag)
-                    .await
-            }
-        }
     }
 }
 

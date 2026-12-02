@@ -7,14 +7,13 @@
 //! Python 版每操作开新连接（aiosqlite.connect per call）；Rust 版持有单个
 //! Mutex<Connection>——语义等价（SQLite 串行写），且免每次连接开销。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::Connection;
 
 pub struct TorrentCache {
     conn: Mutex<Connection>,
-    _db_dir: PathBuf,
 }
 
 impl TorrentCache {
@@ -26,14 +25,22 @@ impl TorrentCache {
         let conn = Connection::open(path)?;
         let cache = Self {
             conn: Mutex::new(conn),
-            _db_dir: path.parent().map(|p| p.to_path_buf()).unwrap_or_default(),
         };
         cache.init()?;
         Ok(cache)
     }
 
+    /// 取连接：锁中毒不传染。
+    ///
+    /// 持锁线程 panic 后标准库会把 Mutex 标记为中毒，此前每处 `lock().unwrap()`
+    /// 都会连锁 panic，把一次局部异常放大成进程级崩溃。SQLite 自身有事务保证，
+    /// 这里直接复用内层连接即可。
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn init(&self) -> anyhow::Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS pieces_cache (
                 pieces_hash TEXT PRIMARY KEY,
@@ -92,7 +99,7 @@ impl TorrentCache {
     /// 返回 pieces_hash 不在缓存中的条目索引集合语义：
     /// 直接返回未缓存的 pieces_hash 列表（500 一批，对齐 Python batch 语义）。
     pub fn filter_uncached(&self, hashes: &[String]) -> anyhow::Result<Vec<String>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         let mut uncached = Vec::new();
         for batch in hashes.chunks(500) {
             let placeholders = vec!["?"; batch.len()].join(",");
@@ -115,7 +122,7 @@ impl TorrentCache {
         &self,
         entries: &[(String, String, String)], // (pieces_hash, info_hash, file_name)
     ) -> anyhow::Result<()> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn();
         let tx = conn.transaction()?;
         {
             let mut stmt =
@@ -137,7 +144,7 @@ impl TorrentCache {
         keys: &[(String, i64, i64)],
     ) -> anyhow::Result<std::collections::HashMap<String, crate::parser::TorrentInfo>> {
         use crate::parser::TorrentInfo;
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         let mut out = std::collections::HashMap::new();
         for batch in keys.chunks(900) {
             let identity: std::collections::HashMap<&str, (i64, i64)> = batch
@@ -210,7 +217,7 @@ impl TorrentCache {
         &self,
         entries: &[(String, i64, i64, crate::parser::TorrentInfo)],
     ) -> anyhow::Result<()> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn();
         let tx = conn.transaction()?;
         {
             let mut stmt = tx.prepare(
@@ -247,7 +254,7 @@ impl TorrentCache {
         &self,
         keep: &std::collections::HashSet<String>,
     ) -> anyhow::Result<usize> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         let mut stale: Vec<String> = Vec::new();
         {
             let mut stmt = conn.prepare("SELECT path FROM file_cache")?;
@@ -274,7 +281,7 @@ impl TorrentCache {
         site_name: &str,
         torrent_id: i64,
     ) -> anyhow::Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         conn.execute(
             "INSERT OR IGNORE INTO reseed_history (pieces_hash, site_name, torrent_id) VALUES (?, ?, ?)",
             rusqlite::params![pieces_hash, site_name, torrent_id],
@@ -292,7 +299,7 @@ impl TorrentCache {
         if hashes.is_empty() {
             return Ok(result);
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         for batch in hashes.chunks(500) {
             let placeholders = vec!["?"; batch.len()].join(",");
             let sql = format!(
@@ -311,7 +318,7 @@ impl TorrentCache {
     }
 
     pub fn get_stats(&self) -> anyhow::Result<(i64, i64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         let cached: i64 = conn.query_row("SELECT COUNT(*) FROM pieces_cache", [], |r| r.get(0))?;
         let reseeded: i64 =
             conn.query_row("SELECT COUNT(*) FROM reseed_history", [], |r| r.get(0))?;
@@ -323,7 +330,7 @@ impl TorrentCache {
         &self,
         min_days: f64,
     ) -> anyhow::Result<std::collections::HashSet<(String, i64)>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT site_name, torrent_id FROM dead_torrents \
              WHERE julianday('now') - julianday(first_dead_at) >= ?",
@@ -339,7 +346,7 @@ impl TorrentCache {
     }
 
     pub fn record_dead(&self, site_name: &str, torrent_id: i64) -> anyhow::Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO dead_torrents (site_name, torrent_id, first_dead_at, last_dead_at) \
              VALUES (?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) \
@@ -350,7 +357,7 @@ impl TorrentCache {
     }
 
     pub fn clear_dead_if_alive(&self, site_name: &str, torrent_id: i64) -> anyhow::Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         conn.execute(
             "DELETE FROM dead_torrents WHERE site_name = ? AND torrent_id = ?",
             rusqlite::params![site_name, torrent_id],

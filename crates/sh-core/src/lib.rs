@@ -7,7 +7,6 @@
 //! - cache: SQLite 三表（schema 兼容 Python 版老库）
 //! - stats: ReseedStats（GUI 仪表盘共用）
 //! - site_table: 四档状态灯 + 排序（三处报告共用口径）
-//! - report: 控制台文本报告
 //! - redact: 日志凭据脱敏（passkey/api_key/dl_token/X-API-Key）
 //! - log_setup: 文件日志 + 轮次裁剪（RUN_MARKER 单一来源）
 
@@ -18,7 +17,6 @@ pub mod hash;
 pub mod log_setup;
 pub mod parser;
 pub mod redact;
-pub mod report;
 pub mod site_table;
 pub mod stats;
 

@@ -198,7 +198,8 @@ async fn dispatch_run(
             let _ = tokio::signal::ctrl_c().await;
             let _ = stop_tx.send(true);
         });
-        let mut scheduler = ReseedScheduler::new(config, run_options(cli), stop_rx);
+        let mut scheduler =
+            ReseedScheduler::new(config, cli.config.clone(), run_options(cli), stop_rx);
         scheduler.run().await?;
         return Ok(());
     }

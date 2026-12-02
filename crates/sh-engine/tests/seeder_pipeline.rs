@@ -1,0 +1,452 @@
+//! 端到端流水线测试：mock 站点 + mock qBittorrent，跑完整 `ReseedEngine::run()`。
+//!
+//! 覆盖的是单测覆盖不到的那条链路：扫描 → pieces_hash 批量查询 → 下载 .torrent →
+//! 解析校验 → 写下载器 → 统计口径。HTTP 层用手写 `TcpListener` 顶替，
+//! 不引入额外依赖，也不依赖真实站点的配额与凭据。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use sh_core::config::Config;
+use sh_engine::seeder::{ReseedEngine, RunOptions};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+// ---------- 极简 bencode 生成（只为造种子，不复用生产解析器） ----------
+
+fn bstr(s: &str) -> Vec<u8> {
+    format!("{}:{}", s.len(), s).into_bytes()
+}
+
+/// 造一个单文件种子。`pieces` 决定 pieces_hash，`name` 决定 info_hash。
+fn make_torrent(name: &str, announce: &str, pieces: &[u8], length: i64) -> Vec<u8> {
+    let mut info = Vec::new();
+    info.push(b'd');
+    info.extend(bstr("length"));
+    info.extend(format!("i{length}e").into_bytes());
+    info.extend(bstr("name"));
+    info.extend(bstr(name));
+    info.extend(bstr("piece length"));
+    info.extend(b"i32768e");
+    info.extend(bstr("pieces"));
+    info.extend(format!("{}:", pieces.len()).into_bytes());
+    info.extend(pieces);
+    info.push(b'e');
+
+    let mut out = Vec::new();
+    out.push(b'd');
+    out.extend(bstr("announce"));
+    out.extend(bstr(announce));
+    out.extend(bstr("info"));
+    out.extend(info);
+    out.push(b'e');
+    out
+}
+
+// ---------- mock HTTP ----------
+
+type Response = (u16, Vec<(String, String)>, Vec<u8>);
+type Handler = fn(&MockState, &str, &str, &str) -> Response;
+
+#[derive(Default)]
+struct MockState {
+    /// qB 现有种子：(info_hash, save_path)
+    qb_torrents: Vec<(String, String)>,
+    /// `torrents/add` 的返回（状态码, 响应体）
+    add_response: (u16, String),
+    /// 站点 pieces_hash -> torrent_id
+    pieces_map: HashMap<String, i64>,
+    /// 下载接口返回的种子字节
+    download_body: Vec<u8>,
+    /// 收到的请求：(method, path, body)
+    requests: Mutex<Vec<(String, String, String)>>,
+}
+
+impl MockState {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            add_response: (
+                200,
+                r#"{"success_count":1,"failure_count":0,"pending_count":0}"#.into(),
+            ),
+            ..Default::default()
+        })
+    }
+
+    fn requests_matching(&self, method: &str, path_prefix: &str) -> Vec<String> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == method && p.starts_with(path_prefix))
+            .map(|(_, _, b)| b.clone())
+            .collect()
+    }
+}
+
+async fn spawn_mock(state: Arc<MockState>, handler: Handler) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let st = state.clone();
+            tokio::spawn(async move {
+                let _ = serve_once(&mut stream, st, handler).await;
+            });
+        }
+    });
+    port
+}
+
+async fn serve_once(
+    stream: &mut tokio::net::TcpStream,
+    state: Arc<MockState>,
+    handler: Handler,
+) -> std::io::Result<()> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    // 读到头部结束
+    loop {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+            let mut lines = head.split("\r\n");
+            let request_line = lines.next().unwrap_or_default().to_string();
+            let mut parts = request_line.split_whitespace();
+            let method = parts.next().unwrap_or_default().to_string();
+            let path = parts.next().unwrap_or_default().to_string();
+            let content_length = lines
+                .filter_map(|l| l.split_once(':'))
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+
+            let mut body = buf[pos + 4..].to_vec();
+            while body.len() < content_length {
+                let n = stream.read(&mut chunk).await?;
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+            let body_text = String::from_utf8_lossy(&body).to_string();
+
+            let (status, headers, payload) = handler(&state, &method, &path, &body_text);
+            let reason = match status {
+                200 => "OK",
+                204 => "No Content",
+                403 => "Forbidden",
+                409 => "Conflict",
+                404 => "Not Found",
+                _ => "Error",
+            };
+            let mut resp = format!("HTTP/1.1 {status} {reason}\r\n");
+            resp.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+            resp.push_str("Connection: close\r\n");
+            for (k, v) in headers {
+                resp.push_str(&format!("{k}: {v}\r\n"));
+            }
+            resp.push_str("\r\n");
+            stream.write_all(resp.as_bytes()).await?;
+            stream.write_all(&payload).await?;
+            stream.flush().await?;
+            return Ok(());
+        }
+    }
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+// ---------- qB 与站点行为 ----------
+
+fn qb_handler(state: &MockState, method: &str, path: &str, body: &str) -> Response {
+    state
+        .requests
+        .lock()
+        .unwrap()
+        .push((method.to_string(), path.to_string(), body.to_string()));
+
+    let plain = path.split('?').next().unwrap_or(path);
+    match (method, plain) {
+        ("POST", "/api/v2/auth/login") => (
+            204,
+            vec![("Set-Cookie".into(), "SID=mock-session; path=/".to_string())],
+            Vec::new(),
+        ),
+        ("GET", "/api/v2/torrents/info") => {
+            let hash_filter = path
+                .split("hashes=")
+                .nth(1)
+                .map(|s| s.split('&').next().unwrap_or(s).to_ascii_lowercase());
+            let list: Vec<String> = state
+                .qb_torrents
+                .iter()
+                .filter(|(h, _)| {
+                    hash_filter
+                        .as_deref()
+                        .is_none_or(|want| want == h.to_ascii_lowercase())
+                })
+                .map(|(h, save_path)| {
+                    format!(r#"{{"hash":"{h}","save_path":"{save_path}","state":"pausedUP"}}"#)
+                })
+                .collect();
+            (
+                200,
+                Vec::new(),
+                format!("[{}]", list.join(",")).into_bytes(),
+            )
+        }
+        ("POST", "/api/v2/torrents/add") => {
+            let (status, body) = &state.add_response;
+            (*status, Vec::new(), body.clone().into_bytes())
+        }
+        ("POST", "/api/v2/torrents/resume") => (200, Vec::new(), Vec::new()),
+        _ => (404, Vec::new(), b"not found".to_vec()),
+    }
+}
+
+fn site_handler(state: &MockState, method: &str, path: &str, _body: &str) -> Response {
+    let plain = path.split('?').next().unwrap_or(path);
+    match (method, plain) {
+        ("POST", "/api/pieces-hash") => {
+            let data: Vec<String> = state
+                .pieces_map
+                .iter()
+                .map(|(ph, id)| format!(r#""{ph}":{id}"#))
+                .collect();
+            (
+                200,
+                Vec::new(),
+                format!(r#"{{"data":{{{}}}}}"#, data.join(",")).into_bytes(),
+            )
+        }
+        ("GET", "/download.php") => (200, Vec::new(), state.download_body.clone()),
+        _ => (404, Vec::new(), b"not found".to_vec()),
+    }
+}
+
+// ---------- 测试夹具 ----------
+
+struct Harness {
+    engine: ReseedEngine,
+    state: Arc<MockState>,
+    _dir: std::path::PathBuf,
+}
+
+async fn build_harness(qb_state: Arc<MockState>, site_state: Arc<MockState>) -> Harness {
+    let qb_port = spawn_mock(qb_state.clone(), qb_handler).await;
+    let site_port = spawn_mock(site_state, site_handler).await;
+
+    let dir = std::env::temp_dir().join(format!(
+        "sh_pipeline_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let torrent_dir = dir.join("torrents");
+    std::fs::create_dir_all(&torrent_dir).unwrap();
+
+    // 本地种子与站上种子的 pieces 相同、info 不同（模拟「同内容不同发布」）
+    let pieces: Vec<u8> = (0u8..20).collect();
+    let local = make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    );
+    std::fs::write(torrent_dir.join("movie.torrent"), &local).unwrap();
+
+    let cfg = format!(
+        r#"global:
+  concurrency: 2
+  batch_size: 10
+  api_timeout: 5.0
+  download_timeout: 5.0
+  download_interval: 0.0
+  retry_count: 0
+  retry_delay: 0.0
+  mode: pieces_hash
+downloader:
+  type: qbittorrent
+  host: 127.0.0.1
+  port: {qb_port}
+  username: admin
+  password: mock
+  torrent_dir: {torrent_dir}
+  skip_hash_check: true
+  auto_start: false
+  tag: SeedHound
+db:
+  path: data/cache.db
+log:
+  level: ERROR
+  file: logs/reseed.log
+scheduler:
+  enabled: false
+"#,
+        torrent_dir = torrent_dir.display()
+    );
+    let sites = format!(
+        r#"sites:
+  - name: MockSite
+    url: http://127.0.0.1:{site_port}
+    api_url: http://127.0.0.1:{site_port}/api/pieces-hash
+    passkey: mockpasskey
+    enabled: true
+"#
+    );
+    std::fs::write(dir.join("config.yaml"), cfg).unwrap();
+    std::fs::write(dir.join("sites.yaml"), sites).unwrap();
+
+    let config = Config::load(
+        dir.join("config.yaml").to_str().unwrap(),
+        dir.join("sites.yaml").to_str().unwrap(),
+    )
+    .unwrap();
+    let engine = ReseedEngine::new(Arc::new(config)).await.unwrap();
+
+    Harness {
+        engine,
+        state: qb_state,
+        _dir: dir,
+    }
+}
+
+fn local_pieces_hash(local_torrent: &[u8]) -> String {
+    sh_core::parser::parse_bytes(local_torrent, "movie.torrent", "")
+        .unwrap()
+        .pieces_hash
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        // 临时目录自带 cache.db；Windows 上句柄未释放时删除会失败，忽略即可，
+        // 只是清理 %TEMP%，不影响断言。
+        let _ = std::fs::remove_dir_all(&self._dir);
+    }
+}
+
+// ---------- 用例 ----------
+
+/// 主链路：匹配 → 下载 → 解析 → 添加成功，表单字段按 auto_start/skip_hash_check 双写。
+#[tokio::test]
+async fn pipeline_adds_torrent_with_expected_form_fields() {
+    let pieces: Vec<u8> = (0u8..20).collect();
+    let local = make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    );
+    let (local_info_hash, local_pieces) = {
+        let parsed = sh_core::parser::parse_bytes(&local, "movie.torrent", "").unwrap();
+        (parsed.info_hash, parsed.pieces_hash)
+    };
+    assert_eq!(local_pieces, local_pieces_hash(&local));
+
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        // 源种子必须在下载器里（否则阶段 3 整颗跳过）
+        inner.qb_torrents = vec![(local_info_hash.clone(), "Z:/Downloads".to_string())];
+        Arc::new(inner)
+    };
+
+    let site_state = {
+        let s = MockState::new();
+        let mut inner = Arc::try_unwrap(s).ok().unwrap();
+        inner.pieces_map.insert(local_pieces.clone(), 101);
+        // 站上种子：pieces 相同、name 不同 → info_hash 不同
+        inner.download_body = make_torrent(
+            "movie-site.mkv",
+            "http://tracker.example.com/announce",
+            &pieces,
+            1_000_000,
+        );
+        Arc::new(inner)
+    };
+
+    let h = build_harness(qb_state.clone(), site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+
+    assert_eq!(stats.total_torrents, 1, "扫描数");
+    assert_eq!(stats.matched_count, 1, "匹配数");
+    assert_eq!(stats.succeeded_count, 1, "成功数");
+    assert_eq!(stats.failed_count, 0, "失败数");
+
+    let adds = h.state.requests_matching("POST", "/api/v2/torrents/add");
+    assert_eq!(adds.len(), 1, "应只发起一次 add");
+    let add = &adds[0];
+    assert!(
+        add.contains("skip_checking"),
+        "skip_hash_check 应写入: {add}"
+    );
+    assert!(add.contains("seedMode"), "qB 5.3 需双写 seedMode: {add}");
+    assert!(!add.contains("autoTMM"), "代码不写 autoTMM，断言防止误加");
+    assert!(add.contains("savepath"), "源种子 save_path 应透传: {add}");
+    // auto_start=false → paused=true + stopped=true（qB 5.3 双写）
+    assert!(add.contains("paused"), "paused 字段缺失");
+    assert!(add.contains("stopped"), "stopped 字段缺失");
+    assert!(add.contains("SeedHound"), "tag 应写入: {add}");
+    // auto_start=false 时不应调用 resume
+    assert!(h
+        .state
+        .requests_matching("POST", "/api/v2/torrents/resume")
+        .is_empty());
+}
+
+/// qB 409：目标已在下载器，记为 already_in_downloader，不计失败、不重试。
+#[tokio::test]
+async fn pipeline_treats_409_as_already_in_downloader() {
+    let pieces: Vec<u8> = (0u8..20).collect();
+    let local = make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    );
+    let (local_info_hash, local_pieces) = {
+        let parsed = sh_core::parser::parse_bytes(&local, "movie.torrent", "").unwrap();
+        (parsed.info_hash, parsed.pieces_hash)
+    };
+
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info_hash, "Z:/Downloads".to_string())];
+        inner.add_response = (409, String::new());
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(local_pieces, 202);
+        inner.download_body = make_torrent(
+            "movie-site.mkv",
+            "http://tracker.example.com/announce",
+            &pieces,
+            1_000_000,
+        );
+        Arc::new(inner)
+    };
+
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+
+    assert_eq!(stats.matched_count, 1);
+    assert_eq!(stats.already_in_downloader, 1, "409 应记「已在下载器」");
+    assert_eq!(stats.succeeded_count, 0);
+    assert_eq!(stats.failed_count, 0, "409 是良性终态，不应计失败");
+}

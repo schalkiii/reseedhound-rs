@@ -129,31 +129,36 @@ pub fn is_likely_text_error(data: &[u8]) -> Option<f64> {
 
 const RATE_LIMIT_KEYWORDS: &[&str] = &["频繁", "rate limit", "too many", "请稍后", "请稍候"];
 
+/// 限流提示正则（中文在前、英文在后，与 Python `_RATE_LIMIT_PATTERNS` 同序）。
+/// 该函数在下载重试热路径上，编译结果全局缓存一次，不在每次调用里 `Regex::new`。
+static HINT_PATTERNS: std::sync::OnceLock<Vec<(regex::Regex, bool)>> = std::sync::OnceLock::new();
+
+fn hint_patterns() -> &'static [(regex::Regex, bool)] {
+    HINT_PATTERNS.get_or_init(|| {
+        [
+            (r"(\d+)\s*分钟后", true),
+            (r"(\d+)\s*秒后", false),
+            (r"wait\s+(\d+)\s+minute", true),
+            (r"try\s+again\s+in\s+(\d+)\s+second", false),
+            (r"retry\s+after\s+(\d+)\s+second", false),
+        ]
+        .into_iter()
+        .filter_map(|(pat, is_minute)| regex::Regex::new(pat).ok().map(|re| (re, is_minute)))
+        .collect()
+    })
+}
+
 /// "(\d+)\s*分钟后" / "(\d+)\s*秒后" / "wait N minute(s)" / "try again in N second(s)" / "retry after N second(s)"
 fn extract_hint_delay(text: &str) -> Option<f64> {
-    // 中文提示：数字 + 单位
-    for (pat, is_minute) in [(r"(\d+)\s*分钟后", true), (r"(\d+)\s*秒后", false)] {
-        if let Ok(re) = regex::Regex::new(pat) {
-            if let Some(caps) = re.captures(text) {
-                if let Some(v) = caps.get(1).and_then(|m| m.as_str().parse::<f64>().ok()) {
-                    return Some(if is_minute { v * 60.0 } else { v });
-                }
-            }
-        }
-    }
-    // 英文提示（小写匹配）
+    // 中文不受 to_lowercase 影响，英文统一小写匹配：一次小写化即可覆盖两类模式。
     let lower = text.to_lowercase();
-    for (pat, is_minute) in [
-        (r"wait\s+(\d+)\s+minute", true),
-        (r"try\s+again\s+in\s+(\d+)\s+second", false),
-        (r"retry\s+after\s+(\d+)\s+second", false),
-    ] {
-        if let Ok(re) = regex::Regex::new(pat) {
-            if let Some(caps) = re.captures(&lower) {
-                if let Some(v) = caps.get(1).and_then(|m| m.as_str().parse::<f64>().ok()) {
-                    return Some(if is_minute { v * 60.0 } else { v });
-                }
-            }
+    for (re, is_minute) in hint_patterns() {
+        if let Some(v) = re
+            .captures(&lower)
+            .and_then(|caps| caps.get(1))
+            .and_then(|m| m.as_str().parse::<f64>().ok())
+        {
+            return Some(if *is_minute { v * 60.0 } else { v });
         }
     }
     None
@@ -287,14 +292,17 @@ pub struct SiteClientConfig {
 }
 
 impl Default for SiteClientConfig {
+    /// 对齐 Python `SiteClient.__init__`：默认值全部取 `DEFAULTS["global"][...]`，
+    /// 不在这里复制一份字面量（早前 15/60/0.3/5 与配置默认值互相矛盾）。
     fn default() -> Self {
+        use sh_core::config::defaults;
         Self {
-            concurrency: 20,
-            api_timeout_secs: 15.0,
-            download_timeout_secs: 60.0,
-            retry_count: 2,
-            retry_delay_secs: 5.0,
-            download_interval_secs: 0.3,
+            concurrency: defaults::GLOBAL_CONCURRENCY,
+            api_timeout_secs: defaults::GLOBAL_API_TIMEOUT,
+            download_timeout_secs: defaults::GLOBAL_DOWNLOAD_TIMEOUT,
+            retry_count: defaults::GLOBAL_RETRY_COUNT,
+            retry_delay_secs: defaults::GLOBAL_RETRY_DELAY,
+            download_interval_secs: defaults::GLOBAL_DOWNLOAD_INTERVAL,
             host_intervals: HashMap::new(),
             site_cookies: HashMap::new(),
         }
@@ -820,5 +828,37 @@ mod tests {
         client.wait_host_slot("https://example.com/b").await;
         let elapsed = start.elapsed();
         assert!(elapsed >= Duration::from_millis(190), "elapsed {elapsed:?}");
+    }
+
+    #[test]
+    fn hint_delay_matches_chinese_and_english() {
+        assert_eq!(
+            extract_hint_delay("请求过于频繁，请 3 分钟后重试"),
+            Some(180.0)
+        );
+        assert_eq!(extract_hint_delay("请 45 秒后重试"), Some(45.0));
+        assert_eq!(extract_hint_delay("Try again in 30 seconds"), Some(30.0));
+        assert_eq!(
+            extract_hint_delay("RATE LIMIT: WAIT 2 MINUTES"),
+            Some(120.0)
+        );
+        assert_eq!(extract_hint_delay("retry after 5 second(s)"), Some(5.0));
+        assert_eq!(extract_hint_delay("普通错误，无等待提示"), None);
+    }
+
+    /// 默认值必须与配置层单一来源一致（对齐 Python `DEFAULTS["global"]`）。
+    #[test]
+    fn default_config_follows_global_defaults() {
+        use sh_core::config::defaults;
+        let cfg = SiteClientConfig::default();
+        assert_eq!(cfg.concurrency, defaults::GLOBAL_CONCURRENCY);
+        assert_eq!(cfg.api_timeout_secs, defaults::GLOBAL_API_TIMEOUT);
+        assert_eq!(cfg.download_timeout_secs, defaults::GLOBAL_DOWNLOAD_TIMEOUT);
+        assert_eq!(cfg.retry_count, defaults::GLOBAL_RETRY_COUNT);
+        assert_eq!(cfg.retry_delay_secs, defaults::GLOBAL_RETRY_DELAY);
+        assert_eq!(
+            cfg.download_interval_secs,
+            defaults::GLOBAL_DOWNLOAD_INTERVAL
+        );
     }
 }

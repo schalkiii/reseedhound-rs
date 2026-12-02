@@ -481,14 +481,17 @@ impl ReseedEngine {
         // （对齐 Python _download_url_map：接口签发 1800 秒有效，阶段3 优先使用）
         let mut download_url_map: HashMap<(String, i64), String> = HashMap::new();
 
-        // info_hash <-> pieces_hash 索引
+        // info_hash <-> pieces_hash 索引（阶段内只读，用 Arc 共享）：
+        // 早前每个站点各克隆一份全量 map，代价是 O(站点数 × 种子数) 的
+        // HashMap 重建（65 站 × 4254 种 ≈ 每次运行多分配 27 万个 String）。
         let mut info_hash_index: HashMap<String, String> = HashMap::new();
-        let mut pieces_to_info: HashMap<&str, &str> = HashMap::new();
+        let mut pieces_to_info: HashMap<String, String> = HashMap::new();
         for t in torrents {
             info_hash_index.insert(t.info_hash.to_lowercase(), t.pieces_hash.clone());
-            pieces_to_info.insert(t.pieces_hash.as_str(), t.info_hash.as_str());
+            pieces_to_info.insert(t.pieces_hash.clone(), t.info_hash.clone());
         }
-        // HDArea 短效链接表：由阶段3 按站点配置直接构造 apikey 直链
+        let info_hash_index = Arc::new(info_hash_index);
+        let pieces_to_info = Arc::new(pieces_to_info);
 
         // tracker 域名排除 + 历史辅种排除
         let mut domain_to_site: HashMap<String, String> = HashMap::new();
@@ -558,7 +561,8 @@ impl ReseedEngine {
             let exclude = site_exclude.get(&site.name).cloned().unwrap_or_default();
             let client = self.client.clone();
             let hdarea = self.hdarea.clone();
-            let info_hash_index = info_hash_index.clone();
+            let info_hash_index = Arc::clone(&info_hash_index);
+            let pieces_to_info = Arc::clone(&pieces_to_info);
             let batch_size = self.batch_size;
             let retry_count = self.config.retry_count();
             // 先取拥有所有权的终止标志（外层任务闭包需要 move 进去）
@@ -568,10 +572,6 @@ impl ReseedEngine {
                 .filter(|ph| !exclude.contains(ph.as_str()))
                 .cloned()
                 .collect();
-            let pieces_to_info_owned: HashMap<String, String> = pieces_to_info
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
 
             handles.push((
                 site.name.clone(),
@@ -580,7 +580,7 @@ impl ReseedEngine {
                     if is_hdarea_site(site.api_type.as_deref().unwrap_or("")) {
                         let info_hashes: Vec<String> = site_hashes
                             .iter()
-                            .filter_map(|ph| pieces_to_info_owned.get(ph))
+                            .filter_map(|ph| pieces_to_info.get(ph))
                             .cloned()
                             .collect();
                         tracing::info!(
@@ -878,296 +878,57 @@ impl ReseedEngine {
             let dl = self.downloader.read().await.clone(); // Option<Arc<DownloaderClient>>
             let cancel = cancel.as_ref().cloned();
 
-            handles.push(tokio::spawn(async move {
-                let _add_permit = permit;
-                if is_cancelled(&cancel) {
-                    return TaskOutcome::default();
+            handles.push(tokio::spawn(
+                PieceTask {
+                    permit,
+                    cancel,
+                    dl,
+                    entry,
+                    matches,
+                    dl_urls: dl_urls_owned,
+                    site_configs: site_configs_owned,
+                    torrent_tag,
+                    no_access,
+                    download_counts: site_download_counts,
+                    capped_sites,
+                    serious,
+                    timeouts,
+                    qb_existing,
+                    client,
+                    cache,
+                    skip_hash,
+                    auto_start,
+                    download_limit,
                 }
-                let mut outcome = TaskOutcome::default();
-                let mut piece_succeeded = false;
-                let mut source_skipped = false;
-                let mut piece_failed_by_site: HashMap<String, u64> = HashMap::new();
-                let mut credential_failures: HashMap<String, String> = HashMap::new();
-                let mut source_save_path: Option<String> = None;
-
-                // 源种子状态前置检查（对齐 Python get_torrent_info）：
-                // 不在下载器 / 正在下载中则整颗跳过，避免无效的站点下载请求；
-                // 同时取源种子 save_path，供辅种种子落盘到同一目录。
-                if let Some(dl) = dl.as_ref() {
-                    let info = dl.qb_torrent_info(&entry.info_hash).await;
-                    match info.as_ref().map(|(_, state)| state.as_str()) {
-                        None => {
-                            tracing::debug!(
-                                "跳过辅种: 源种子 {} 无法从下载器获取信息(可能已移除/离线)",
-                                entry.file_name
-                            );
-                            outcome.skipped += 1;
-                            source_skipped = true;
-                        }
-                        Some("downloading") => {
-                            tracing::debug!("跳过辅种: 源种子 {} 正在下载中", entry.file_name);
-                            outcome.skipped += 1;
-                            source_skipped = true;
-                        }
-                        Some(_) => {
-                            source_save_path = info.map(|(path, _)| path).filter(|p| !p.is_empty());
-                        }
-                    }
-                }
-
-                for (i, (site_name, torrent_id, site_url)) in matches.iter().enumerate() {
-                    if source_skipped || is_cancelled(&cancel) {
-                        break;
-                    }
-                    let Some(site_cfg) = site_configs_owned.get(i).and_then(|c| c.as_ref()) else {
-                        continue;
-                    };
-                    {
-                        let na = no_access.lock().await;
-                        if na.contains(site_name) {
-                            continue;
-                        }
-                    }
-
-                    // HDArea 通道优先接口签发的 dl_token 短效直链（1800 秒有效），
-                    // 无短效链接再退回 apikey/passkey 拼接（对齐 Python 行为）。
-                    let dl_url = if let Some(u) = dl_urls_owned.get(&(site_name.clone(), *torrent_id)) {
-                        u.clone()
-                    } else {
-                        match site_cfg.api_type.as_deref().unwrap_or("") {
-                            t if is_hdarea_site(t) => {
-                                tracing::warn!(
-                                    "站点 {site_name} 无短效下载链接，退回 apikey 直链 (id={torrent_id})"
-                                );
-                                format!("{site_url}/download.php?id={torrent_id}&apikey={}", site_cfg.api_key.as_deref().unwrap_or(""))
-                            }
-                            _ => {
-                                let passkey = site_cfg.passkey.as_deref().unwrap_or("");
-                                if passkey.is_empty() {
-                                    tracing::warn!(
-                                        "站点 {site_name} 既无短效下载链接也无 passkey，跳过 (id={torrent_id})"
-                                    );
-                                    continue;
-                                }
-                                format!("{site_url}/download.php?id={torrent_id}&passkey={passkey}")
-                            }
-                        }
-                    };
-
-                    // 每站每轮下载上限：命中即熔断该站剩余匹配（首次触发时提示一次）
-                    {
-                        let counts = site_download_counts.lock().await;
-                        if counts.get(site_name).copied().unwrap_or(0) >= download_limit {
-                            drop(counts);
-                            let mut capped = capped_sites.lock().await;
-                            if capped.insert(site_name.clone()) {
-                                tracing::warn!(
-                                    "站点 {site_name} 本轮下载已达上限 ({download_limit})，跳过剩余匹配"
-                                );
-                            }
-                            continue;
-                        }
-                    }
-                    let (mut data, mut reason) = client
-                        .try_download(&dl_url, site_name, *torrent_id)
-                        .await;
-                    // HDArea 短效直链可能已过期（1800s）：403 时退回 apikey 直链重试一次
-                    if data.is_none()
-                        && reason == crate::site_client::DownloadReason::HttpStatus(403)
-                        && is_hdarea_site(site_cfg.api_type.as_deref().unwrap_or(""))
-                    {
-                        let fallback_key = site_cfg.api_key.as_deref().unwrap_or("");
-                        let fallback = format!(
-                            "{site_url}/download.php?id={torrent_id}&apikey={fallback_key}"
-                        );
-                        if !fallback_key.is_empty() && fallback != dl_url {
-                            tracing::info!(
-                                "站点 {site_name} 短效直链返回 403，改用 apikey 重试 (id={torrent_id})"
-                            );
-                            let retry = client
-                                .try_download(&fallback, site_name, *torrent_id)
-                                .await;
-                            data = retry.0;
-                            reason = retry.1;
-                        }
-                    }
-                    // 计数只含真实发起的请求（死种缓存命中不消耗配额，不计）
-                    if reason != crate::site_client::DownloadReason::DeadCached {
-                        *site_download_counts
-                            .lock()
-                            .await
-                            .entry(site_name.clone())
-                            .or_insert(0) += 1;
-                    }
-                    let Some(torrent_data) = data else {
-                        let reason_s = reason_str(&reason);
-                        if reason_s == "dead_cached" {
-                            // 已知死种：与 Python 一致计入「跳过」后继续下一站
-                            outcome.skipped += 1;
-                            continue;
-                        }
-                        outcome.failed += 1;
-                        *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
-                        if reason_s == "timeout" {
-                            let mut t = timeouts.lock().await;
-                            let c = t.entry(site_name.clone()).or_insert(0);
-                            *c += 1;
-                            if *c >= MAX_TIMEOUT_ERRORS {
-                                let mut na = no_access.lock().await;
-                                if na.insert(site_name.clone()) {
-                                    tracing::warn!(
-                                        "站点 {site_name} 累计 {c} 次下载超时，跳过后续下载"
-                                    );
-                                }
-                            }
-                        } else if is_serious_error(&reason_s) {
-                            // 凭据类错误记录首个原因，供飞书「去更新凭据」提醒
-                            // （对齐 Python setdefault 语义：同站点只留首个）
-                            if is_credential_error(&reason_s) {
-                                credential_failures
-                                    .entry(site_name.clone())
-                                    .or_insert_with(|| reason_s.clone());
-                            }
-                            let mut s = serious.lock().await;
-                            let c = s.entry(site_name.clone()).or_insert(0);
-                            *c += 1;
-                            if *c >= MAX_SERIOUS_ERRORS {
-                                let mut na = no_access.lock().await;
-                                if na.insert(site_name.clone()) {
-                                    tracing::warn!(
-                                        "站点 {site_name} ({c}次严重错误: {reason_s})，跳过后续下载"
-                                    );
-                                }
-                            }
-                        }
-                        continue;
-                    };
-
-                    let parsed = parse_bytes(&torrent_data, &entry.file_name, &entry.file_path);
-                    let Some(parsed) = parsed else {
-                        outcome.failed += 1;
-                        *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
-                        // 对齐 Python：打印前 20 字节 hex，短文本错误页（如账号停用）可直接辨认
-                        let head_hex: String = torrent_data
-                            .iter()
-                            .take(20)
-                            .map(|b| format!("{b:02x}"))
-                            .collect();
-                        tracing::warn!(
-                            "下载的不是有效torrent文件: {} (站点: {site_name}, 大小: {}, 前20字节: {head_hex})",
-                            entry.file_name,
-                            torrent_data.len()
-                        );
-                        continue;
-                    };
-
-                    // 存活确认：清除死种记录
-                    let _ = cache.clear_dead_if_alive(site_name, *torrent_id);
-
-                    // 增量去重（对齐 Python qb_info_hashes）：已存在直接记「已存在」
-                    // 并写入辅种记录，跳过下载器 add 请求（双方均为小写 hex）
-                    let already_exists = qb_existing.lock().await.contains(&parsed.info_hash);
-                    if already_exists {
-                        let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
-                        // INFO 级可见：此前只打 debug，表现为「配额消耗了、qB 没新增、
-                        // 成功失败都是 0」——实际是目标种子已在下载器，跳过添加
-                        piece_succeeded = true;
-                        outcome.already += 1;
-                        tracing::info!(
-                            "已在下载器: {} -> {site_name} (id={torrent_id})，跳过添加",
-                            entry.file_name
-                        );
-                        continue;
-                    }
-
-                    // 添加（save_path 传源种子保存目录，辅种种子落盘同目录）
-                    let Some(dl) = dl.clone() else { continue };
-                    let result = dl
-                        .add_torrent_bytes(
-                            &torrent_data,
-                            skip_hash,
-                            auto_start,
-                            Some(torrent_tag.as_str()),
-                            source_save_path.as_deref(),
-                        )
-                        .await;
-                    match result {
-                        crate::downloader::AddOutcome::Success => {
-                            piece_succeeded = true;
-                            outcome.succeeded += 1;
-                            *outcome
-                                .succeeded_by_site
-                                .entry(site_name.clone())
-                                .or_insert(0) += 1;
-                            qb_existing
-                                .lock()
-                                .await
-                                .insert(parsed.info_hash.clone());
-                            let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
-                            tracing::info!(
-                                "辅种成功: {} -> {site_name} (id={torrent_id})",
-                                entry.file_name
-                            );
-                            if auto_start {
-                                ensure_started(
-                                    dl.as_ref(),
-                                    &parsed.info_hash,
-                                    &entry.file_name,
-                                    site_name,
-                                )
-                                .await;
-                            }
-                        }
-                        crate::downloader::AddOutcome::Duplicate => {
-                            // 目标已在下载器（qB 409/幂等命中）：良性终态，配额已消耗但不算失败
-                            piece_succeeded = true;
-                            outcome.already += 1;
-                            let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
-                            tracing::info!(
-                                "已在下载器: {} -> {site_name} (id={torrent_id})，跳过添加",
-                                entry.file_name
-                            );
-                        }
-                        crate::downloader::AddOutcome::Failed => {
-                            // 下载 .torrent 已消耗站点下载配额，添加失败必须显式记录，
-                            // 否则表现为「配额被消耗但 qB 里没有」却无从追查
-                            tracing::warn!(
-                                "添加失败（已消耗 {site_name} 下载配额）: {} (id={torrent_id}, save_path={:?})",
-                                entry.file_name,
-                                source_save_path,
-                            );
-                            outcome.failed += 1;
-                            *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
-                        }
-                    }
-                    tokio::time::sleep(std::time::Duration::from_secs_f64(0.3)).await;
-                }
-
-                // Python 口径：一颗种子只要任一站点成功（含「已在下载器」），
-                // 本次的失败不进入总失败/站点失败统计。
-                settle_piece(&mut outcome, piece_succeeded, piece_failed_by_site);
-                outcome.credential_failures = credential_failures;
-                outcome
-            }));
+                .run(),
+            ));
         }
 
         let total_entries = handles.len();
         let mut entries_done = 0usize;
         for h in handles {
-            if let Ok(outcome) = h.await {
-                stats.skipped_count += outcome.skipped;
-                stats.already_in_downloader += outcome.already;
-                stats.failed_count += outcome.failed;
-                stats.succeeded_count += outcome.succeeded;
-                for (site, cnt) in outcome.succeeded_by_site {
-                    *stats.site_succeeded.entry(site).or_insert(0) += cnt;
+            match h.await {
+                Ok(outcome) => {
+                    stats.skipped_count += outcome.skipped;
+                    stats.already_in_downloader += outcome.already;
+                    stats.failed_count += outcome.failed;
+                    stats.succeeded_count += outcome.succeeded;
+                    for (site, cnt) in outcome.succeeded_by_site {
+                        *stats.site_succeeded.entry(site).or_insert(0) += cnt;
+                    }
+                    for (site, cnt) in outcome.failed_by_site {
+                        *stats.site_failed.entry(site).or_insert(0) += cnt;
+                    }
+                    // setdefault 语义：同站点只保留最先收到的凭据错误原因
+                    for (site, reason) in outcome.credential_failures {
+                        stats.credential_failures.entry(site).or_insert(reason);
+                    }
                 }
-                for (site, cnt) in outcome.failed_by_site {
-                    *stats.site_failed.entry(site).or_insert(0) += cnt;
-                }
-                // setdefault 语义：同站点只保留最先收到的凭据错误原因
-                for (site, reason) in outcome.credential_failures {
-                    stats.credential_failures.entry(site).or_insert(reason);
+                // 对齐 Python gather(return_exceptions=True)：任务 panic 计一次失败并留痕，
+                // 不能静默丢弃，否则表现为「种子消失了但统计没算」。
+                Err(e) => {
+                    stats.failed_count += 1;
+                    tracing::error!("添加种子任务异常: {e}");
                 }
             }
             entries_done += 1;
@@ -1279,6 +1040,316 @@ impl ReseedEngine {
             }
         }
         Ok(())
+    }
+}
+
+/// 阶段 3 单颗种子的处理任务。
+///
+/// 之前这段状态机内联在 `phase_add_torrents` 的闭包里（约 270 行），
+/// 下载回退、熔断计数、统计口径全搅在一起，任何一条分支都无法单测。
+/// 拆成独立类型后：字段即依赖清单，`run` 只保留单颗种子的状态流转。
+struct PieceTask {
+    permit: tokio::sync::OwnedSemaphorePermit,
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    dl: Option<Arc<DownloaderClient>>,
+    entry: TorrentInfo,
+    matches: Vec<(String, i64, String)>,
+    dl_urls: HashMap<(String, i64), String>,
+    site_configs: Vec<Option<sh_core::config::SiteEntry>>,
+    torrent_tag: String,
+    no_access: Arc<Mutex<HashSet<String>>>,
+    download_counts: Arc<Mutex<HashMap<String, u64>>>,
+    capped_sites: Arc<Mutex<HashSet<String>>>,
+    serious: Arc<Mutex<HashMap<String, usize>>>,
+    timeouts: Arc<Mutex<HashMap<String, usize>>>,
+    qb_existing: Arc<Mutex<HashSet<String>>>,
+    client: Arc<SiteClient>,
+    cache: Arc<TorrentCache>,
+    skip_hash: bool,
+    auto_start: bool,
+    download_limit: u64,
+}
+
+impl PieceTask {
+    async fn run(self) -> TaskOutcome {
+        let Self {
+            permit,
+            cancel,
+            dl,
+            entry,
+            matches,
+            dl_urls,
+            site_configs,
+            torrent_tag,
+            no_access,
+            download_counts,
+            capped_sites,
+            serious,
+            timeouts,
+            qb_existing,
+            client,
+            cache,
+            skip_hash,
+            auto_start,
+            download_limit,
+        } = self;
+        let _add_permit = permit;
+        if is_cancelled(&cancel) {
+            return TaskOutcome::default();
+        }
+        let mut outcome = TaskOutcome::default();
+        let mut piece_succeeded = false;
+        let mut source_skipped = false;
+        let mut piece_failed_by_site: HashMap<String, u64> = HashMap::new();
+        let mut credential_failures: HashMap<String, String> = HashMap::new();
+        let mut source_save_path: Option<String> = None;
+
+        // 源种子状态前置检查（对齐 Python get_torrent_info）：
+        // 不在下载器 / 正在下载中则整颗跳过，避免无效的站点下载请求；
+        // 同时取源种子 save_path，供辅种种子落盘到同一目录。
+        if let Some(dl) = dl.as_ref() {
+            let info = dl.qb_torrent_info(&entry.info_hash).await;
+            match info.as_ref().map(|(_, state)| state.as_str()) {
+                None => {
+                    tracing::debug!(
+                        "跳过辅种: 源种子 {} 无法从下载器获取信息(可能已移除/离线)",
+                        entry.file_name
+                    );
+                    outcome.skipped += 1;
+                    source_skipped = true;
+                }
+                Some("downloading") => {
+                    tracing::debug!("跳过辅种: 源种子 {} 正在下载中", entry.file_name);
+                    outcome.skipped += 1;
+                    source_skipped = true;
+                }
+                Some(_) => {
+                    source_save_path = info.map(|(path, _)| path).filter(|p| !p.is_empty());
+                }
+            }
+        }
+
+        for (i, (site_name, torrent_id, site_url)) in matches.iter().enumerate() {
+            if source_skipped || is_cancelled(&cancel) {
+                break;
+            }
+            let Some(site_cfg) = site_configs.get(i).and_then(|c| c.as_ref()) else {
+                continue;
+            };
+            {
+                let na = no_access.lock().await;
+                if na.contains(site_name) {
+                    continue;
+                }
+            }
+
+            // HDArea 通道优先接口签发的 dl_token 短效直链（1800 秒有效），
+            // 无短效链接再退回 apikey/passkey 拼接（对齐 Python 行为）。
+            let dl_url = if let Some(u) = dl_urls.get(&(site_name.clone(), *torrent_id)) {
+                u.clone()
+            } else {
+                match site_cfg.api_type.as_deref().unwrap_or("") {
+                    t if is_hdarea_site(t) => {
+                        tracing::warn!(
+                            "站点 {site_name} 无短效下载链接，退回 apikey 直链 (id={torrent_id})"
+                        );
+                        format!(
+                            "{site_url}/download.php?id={torrent_id}&apikey={}",
+                            site_cfg.api_key.as_deref().unwrap_or("")
+                        )
+                    }
+                    _ => {
+                        let passkey = site_cfg.passkey.as_deref().unwrap_or("");
+                        if passkey.is_empty() {
+                            tracing::warn!(
+                                "站点 {site_name} 既无短效下载链接也无 passkey，跳过 (id={torrent_id})"
+                            );
+                            continue;
+                        }
+                        format!("{site_url}/download.php?id={torrent_id}&passkey={passkey}")
+                    }
+                }
+            };
+
+            // 每站每轮下载上限：命中即熔断该站剩余匹配（首次触发时提示一次）
+            {
+                let counts = download_counts.lock().await;
+                if counts.get(site_name).copied().unwrap_or(0) >= download_limit {
+                    drop(counts);
+                    let mut capped = capped_sites.lock().await;
+                    if capped.insert(site_name.clone()) {
+                        tracing::warn!(
+                            "站点 {site_name} 本轮下载已达上限 ({download_limit})，跳过剩余匹配"
+                        );
+                    }
+                    continue;
+                }
+            }
+            let (mut data, mut reason) = client.try_download(&dl_url, site_name, *torrent_id).await;
+            // HDArea 短效直链可能已过期（1800s）：403 时退回 apikey 直链重试一次
+            if data.is_none()
+                && reason == crate::site_client::DownloadReason::HttpStatus(403)
+                && is_hdarea_site(site_cfg.api_type.as_deref().unwrap_or(""))
+            {
+                let fallback_key = site_cfg.api_key.as_deref().unwrap_or("");
+                let fallback =
+                    format!("{site_url}/download.php?id={torrent_id}&apikey={fallback_key}");
+                if !fallback_key.is_empty() && fallback != dl_url {
+                    tracing::info!(
+                        "站点 {site_name} 短效直链返回 403，改用 apikey 重试 (id={torrent_id})"
+                    );
+                    let retry = client.try_download(&fallback, site_name, *torrent_id).await;
+                    data = retry.0;
+                    reason = retry.1;
+                }
+            }
+            // 计数只含真实发起的请求（死种缓存命中不消耗配额，不计）
+            if reason != crate::site_client::DownloadReason::DeadCached {
+                *download_counts
+                    .lock()
+                    .await
+                    .entry(site_name.clone())
+                    .or_insert(0) += 1;
+            }
+            let Some(torrent_data) = data else {
+                let reason_s = reason_str(&reason);
+                if reason_s == "dead_cached" {
+                    // 已知死种：与 Python 一致计入「跳过」后继续下一站
+                    outcome.skipped += 1;
+                    continue;
+                }
+                outcome.failed += 1;
+                *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
+                if reason_s == "timeout" {
+                    let mut t = timeouts.lock().await;
+                    let c = t.entry(site_name.clone()).or_insert(0);
+                    *c += 1;
+                    if *c >= MAX_TIMEOUT_ERRORS {
+                        let mut na = no_access.lock().await;
+                        if na.insert(site_name.clone()) {
+                            tracing::warn!("站点 {site_name} 累计 {c} 次下载超时，跳过后续下载");
+                        }
+                    }
+                } else if is_serious_error(&reason_s) {
+                    // 凭据类错误记录首个原因，供飞书「去更新凭据」提醒
+                    // （对齐 Python setdefault 语义：同站点只留首个）
+                    if is_credential_error(&reason_s) {
+                        credential_failures
+                            .entry(site_name.clone())
+                            .or_insert_with(|| reason_s.clone());
+                    }
+                    let mut s = serious.lock().await;
+                    let c = s.entry(site_name.clone()).or_insert(0);
+                    *c += 1;
+                    if *c >= MAX_SERIOUS_ERRORS {
+                        let mut na = no_access.lock().await;
+                        if na.insert(site_name.clone()) {
+                            tracing::warn!(
+                                "站点 {site_name} ({c}次严重错误: {reason_s})，跳过后续下载"
+                            );
+                        }
+                    }
+                }
+                continue;
+            };
+
+            let parsed = parse_bytes(&torrent_data, &entry.file_name, &entry.file_path);
+            let Some(parsed) = parsed else {
+                outcome.failed += 1;
+                *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
+                // 对齐 Python：打印前 20 字节 hex，短文本错误页（如账号停用）可直接辨认
+                let head_hex: String = torrent_data
+                    .iter()
+                    .take(20)
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                tracing::warn!(
+                    "下载的不是有效torrent文件: {} (站点: {site_name}, 大小: {}, 前20字节: {head_hex})",
+                    entry.file_name,
+                    torrent_data.len()
+                );
+                continue;
+            };
+
+            // 存活确认：清除死种记录
+            let _ = cache.clear_dead_if_alive(site_name, *torrent_id);
+
+            // 增量去重（对齐 Python qb_info_hashes）：已存在直接记「已存在」
+            // 并写入辅种记录，跳过下载器 add 请求（双方均为小写 hex）
+            let already_exists = qb_existing.lock().await.contains(&parsed.info_hash);
+            if already_exists {
+                let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
+                // INFO 级可见：此前只打 debug，表现为「配额消耗了、qB 没新增、
+                // 成功失败都是 0」——实际是目标种子已在下载器，跳过添加
+                piece_succeeded = true;
+                outcome.already += 1;
+                tracing::info!(
+                    "已在下载器: {} -> {site_name} (id={torrent_id})，跳过添加",
+                    entry.file_name
+                );
+                continue;
+            }
+
+            // 添加（save_path 传源种子保存目录，辅种种子落盘同目录）
+            let Some(dl) = dl.clone() else { continue };
+            let result = dl
+                .add_torrent_bytes(
+                    &torrent_data,
+                    skip_hash,
+                    auto_start,
+                    Some(torrent_tag.as_str()),
+                    source_save_path.as_deref(),
+                )
+                .await;
+            match result {
+                crate::downloader::AddOutcome::Success => {
+                    piece_succeeded = true;
+                    outcome.succeeded += 1;
+                    *outcome
+                        .succeeded_by_site
+                        .entry(site_name.clone())
+                        .or_insert(0) += 1;
+                    qb_existing.lock().await.insert(parsed.info_hash.clone());
+                    let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
+                    tracing::info!(
+                        "辅种成功: {} -> {site_name} (id={torrent_id})",
+                        entry.file_name
+                    );
+                    if auto_start {
+                        ensure_started(dl.as_ref(), &parsed.info_hash, &entry.file_name, site_name)
+                            .await;
+                    }
+                }
+                crate::downloader::AddOutcome::Duplicate => {
+                    // 目标已在下载器（qB 409/幂等命中）：良性终态，配额已消耗但不算失败
+                    piece_succeeded = true;
+                    outcome.already += 1;
+                    let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
+                    tracing::info!(
+                        "已在下载器: {} -> {site_name} (id={torrent_id})，跳过添加",
+                        entry.file_name
+                    );
+                }
+                crate::downloader::AddOutcome::Failed => {
+                    // 下载 .torrent 已消耗站点下载配额，添加失败必须显式记录，
+                    // 否则表现为「配额被消耗但 qB 里没有」却无从追查
+                    tracing::warn!(
+                        "添加失败（已消耗 {site_name} 下载配额）: {} (id={torrent_id}, save_path={:?})",
+                        entry.file_name,
+                        source_save_path,
+                    );
+                    outcome.failed += 1;
+                    *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs_f64(0.3)).await;
+        }
+
+        // Python 口径：一颗种子只要任一站点成功（含「已在下载器」），
+        // 本次的失败不进入总失败/站点失败统计。
+        settle_piece(&mut outcome, piece_succeeded, piece_failed_by_site);
+        outcome.credential_failures = credential_failures;
+        outcome
     }
 }
 

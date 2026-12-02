@@ -185,7 +185,13 @@ fn main() {
                     s.mode = config.operation_mode();
                 }
                 let trigger_rx = rx_slot.lock().unwrap().take();
-                let handle = spawn_scheduler(config, st.clone(), stop.clone(), trigger_rx);
+                let handle = spawn_scheduler(
+                    config,
+                    cfg_path.clone(),
+                    st.clone(),
+                    stop.clone(),
+                    trigger_rx,
+                );
                 *slot.lock().unwrap() = Some(handle);
             }) as Arc<dyn Fn() + Send + Sync>,
             handle_slot,
@@ -440,6 +446,7 @@ async fn run_gui_action(
 /// 返回 JoinHandle 供退出时 join（防止 runtime 在进程 teardown 阶段访问已释放资源）。
 fn spawn_scheduler(
     config: Arc<Config>,
+    config_path: String,
     state: Arc<Mutex<RunState>>,
     stop_tx: tokio::sync::watch::Sender<bool>,
     trigger_rx: Option<tokio::sync::mpsc::Receiver<()>>,
@@ -492,9 +499,10 @@ fn spawn_scheduler(
                 }) as Arc<dyn Fn(&sh_engine::scheduler::CycleReport) + Send + Sync>
             };
 
-            let mut scheduler = ReseedScheduler::new(config, RunOptions::default(), stop_rx)
-                .with_on_report(on_report)
-                .with_on_cycle_start(on_start);
+            let mut scheduler =
+                ReseedScheduler::new(config, config_path, RunOptions::default(), stop_rx)
+                    .with_on_report(on_report)
+                    .with_on_cycle_start(on_start);
             if let Some(rx) = trigger_rx {
                 scheduler = scheduler.with_trigger(rx);
             }
