@@ -110,7 +110,7 @@
 **S3 补 CI 门禁（对应 D2-1 / D7-1）**
 
 - 做法：`.github/workflows/ci.yml` 三个 job——`fmt`（ubuntu）、`test`（ubuntu，core+engine+cli）、`windows`（windows-latest，全 workspace test + clippy -D warnings + release 构建）。Windows job 用 PowerShell 定位 `fxc.exe` 并导出 `GPUI_FXC_PATH`（gpui 非 debug 构建必需）。
-- 文件：`.github/workflows/ci.yml`、`rust-toolchain.toml`
+- 文件：`.github/workflows/ci.yml`（工具链版本在 workflow 里用 `RUSTUP_TOOLCHAIN` 固定；未引入 `rust-toolchain.toml`，原因见「五、执行结果」）
 - 验证：push 后 `gh run watch` 全绿。
 
 ### P1（质量与性能）
@@ -141,13 +141,13 @@
 
 **S8 互斥锁去 unwrap（对应 D4-3）**
 
-- 做法：`TorrentCache` 增加 `fn conn(&self) -> MutexGuard<'_, Connection>`，内部 `unwrap_or_else(|e| e.into_inner())`，30 处调用点替换。
+- 做法：`TorrentCache` 增加 `fn conn(&self) -> MutexGuard<'_, Connection>`，内部 `unwrap_or_else(|e| e.into_inner())`，12 处调用点替换。
 - 文件：`crates/sh-core/src/cache.rs`
 - 验证：现有 cache 单测通过；新增「持锁线程 panic 后仍可查询」用例。
 
 **S9 拆解 `phase_add_torrents`（对应 D3-1）**
 
-- 做法：抽出 `PieceWork`（单颗种子的可变工作区）与 `add_one_piece()`，主函数只保留并发编排与汇总；不改任何判定顺序。
+- 做法：抽出模块级 `PieceTask`（19 个字段 + `run()`），主函数只保留并发编排与汇总；不改任何判定顺序。
 - 文件：`crates/sh-engine/src/seeder.rs`
 - 验证：端到端用例统计值与拆分前一致（succeeded/already/failed/skipped 四项）。
 
@@ -161,9 +161,9 @@
 
 **S11 工程文件（对应 D7-2 / D7-3）**
 
-- 做法：补 `LICENSE`（MIT 全文）、`rust-toolchain.toml`（1.100.0 + rustfmt/clippy）。
-- 文件：根目录新增两个文件
-- 验证：`cargo fmt --check` / `cargo clippy` 在固定工具链下通过。
+- 做法：补 `LICENSE`（MIT 全文）。`rust-toolchain.toml` 未采纳：本机 PATH 上有 `C:\Program Files\coreutils\bin\link.exe`，固定 MSVC 工具链会被它抢占导致 `link: extra operand`，当前只能走 GNU 工具链；CI 侧改用 workflow 的 `RUSTUP_TOOLCHAIN` 固定版本。
+- 文件：根目录新增 `LICENSE`
+- 验证：`cargo fmt --check` / `cargo clippy` 在 1.100.0 下通过；CI 用同一版本。
 
 **S12 文档对齐（对应 D1-2 / D1-3 / D2-3 / D4-8）**
 
@@ -183,7 +183,7 @@
 
 | 顺序 | 建议 | 优先级 | 并行性 | 主要写集 |
 |---|---|---|---|---|
-| 1 | S3 CI + S11 工程文件 | P0 | 可并行 | `.github/workflows/ci.yml`、`rust-toolchain.toml`、`LICENSE` |
+| 1 | S3 CI + S11 工程文件 | P0 | 可并行 | `.github/workflows/ci.yml`、`LICENSE` |
 | 2 | S1 + S2 正确性修复 | P0 | 需串行（都改 seeder/scheduler 调用方） | `seeder.rs`、`scheduler.rs`、`sh-cli/main.rs`、`sh-app/main.rs` |
 | 3 | S4 死代码清理 | P1 | 可并行（与 S5/S6/S7 写集不重叠） | `report.rs`、`lib.rs`、`cache.rs`、`downloader.rs` |
 | 4 | S5 + S9 seeder 重构 | P1 | 串行 | `seeder.rs` |
@@ -193,3 +193,25 @@
 | 8 | S12 + S13 文档与产物 | P2 | 串行（最后做） | `README.md`、`docs/*`、`deploy/*` |
 
 写集互斥结论：S4 与 S8 都写 `cache.rs`，必须串行；S5 与 S9 同写 `seeder.rs`，合并为一次改动；S3/S11 与其余项无交集，可先行。
+
+---
+
+## 五、执行结果（2026-12-02）
+
+| 建议 | 状态 | 落点 / 偏差说明 |
+|---|---|---|
+| S1 阶段3 JoinError | 已修 | `seeder.rs` 收集改 `match`，`Err` 计失败并 `tracing::error!` |
+| S2 调度器 config_path | 已修 | 构造参数必填，删 `with_config_path`；三处调用点已改，新增 `reload_reads_the_given_config_path` |
+| S3 CI 门禁 | 已补 | `.github/workflows/ci.yml`：fmt / Linux 核心测试+clippy / Windows 全量 test+clippy+release |
+| S4 死代码 | 已删 | `report.rs` 151 行、`downloader.rs` 约 190 行、`TorrentCache::_db_dir` |
+| S5 阶段2 共享索引 | 已修 | `Arc<HashMap>`，去掉按站点重建 |
+| S6 正则预编译 | 已修 | `OnceLock` + 统一 lower-case 后匹配 |
+| S7 默认值单一来源 | 已修 | 顺带纠正与 Python 矛盾的 15/60/0.3/5 四个默认值 |
+| S8 缓存锁 | 已修 | `conn()` + `into_inner`，12 处 |
+| S9 拆 phase_add_torrents | 已改 | 模块级 `PieceTask`，主函数 400 行 → 155 行 |
+| S10 端到端测试 | 已补 | `crates/sh-engine/tests/seeder_pipeline.rs`，2 个用例（成功 / 409） |
+| S11 工程文件 | 部分采纳 | 补 `LICENSE`；`rust-toolchain.toml` 因本机 `link.exe` 冲突不采纳（见上文 S11） |
+| S12 文档对齐 | 已做 | `lib.rs` 头注释、README 架构与文档索引、测试/门禁章节 |
+| S13 构建可追溯 | 已做 | `deploy/BUILD-INFO.txt` 记录 commit / 构建时间 / 测试数 / fxc 路径 |
+
+测试口径：改动前 96 个（core 37 + engine 41 + app 18）；删除 `report.rs` 带走 3 个 → 93；新增 5 个（调度器 1、site_client 2、端到端 2）→ **98 个全绿**，`clippy -D warnings` 0 告警。

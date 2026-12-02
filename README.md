@@ -39,13 +39,25 @@ cargo build --release
 ```
 
 产物：`target/release/reseedhound.exe` + `target/release/reseedhound-gui.exe`。
-GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。
+GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需要 `fxc.exe`（Windows SDK
+自带），没有 SDK 时设置 `GPUI_FXC_PATH` 指向已有的 fxc。
+
+## 测试与门禁
+
+```
+cargo fmt --all -- --check                    # 格式
+cargo test --workspace                        # 98 个测试
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+GitHub Actions（`.github/workflows/ci.yml`）在每次 push / PR 跑这三项，外加 Windows 上的
+release 构建。CI 固定 Rust 1.100.0；本机用同样版本可避免「本地能过、CI 挂」。
 
 ## 架构
 
 ```
 crates/
-├── sh-core/    # 纯逻辑：bencode 解析 / info_hash / 配置 / SQLite 缓存 / 报告 / 脱敏日志
+├── sh-core/    # 纯逻辑：bencode 解析 / info_hash / 配置 / SQLite 缓存 / 脱敏日志
 ├── sh-engine/  # 网络与流水线：三阶段引擎 / site_client / hdarea / jackett / downloader
 │               #   / cookiecloud / savept / feishu / scheduler / weekly_report
 ├── sh-cli/     # 原生 CLI 入口
@@ -58,9 +70,13 @@ crates/
 
 - [docs/PYTHON-INDEX.md](docs/PYTHON-INDEX.md) — Python 版行为规格基线
 - [docs/RUST-PLAN.md](docs/RUST-PLAN.md) — 重写计划与里程碑
-- [docs/AUDIT-REPORT-2026-12-02.md](docs/AUDIT-REPORT-2026-12-02.md) — 最新一轮审计与 Python/Rust 配置差异
+- [docs/AUDIT-REPORT-2026-12-02-R2.md](docs/AUDIT-REPORT-2026-12-02-R2.md) — 最新一轮审计（含执行结果）
+- [docs/AUDIT-REPORT-2026-12-02.md](docs/AUDIT-REPORT-2026-12-02.md) — 前一轮审计与 Python/Rust 配置差异
+- [docs/AUDIT-REPORT-2026-11-17.md](docs/AUDIT-REPORT-2026-11-17.md) — 审计四轮记录
+- [docs/AUDIT-2026-11-16.md](docs/AUDIT-2026-11-16.md) — 首轮审计（Python ↔ Rust 行为对齐依据）
 - [docs/REALRUN-2026-12-02.md](docs/REALRUN-2026-12-02.md) — qB 5.3 真实配置辅种记录与问题排查
 - [docs/CROSS-AUDIT-PY-RS-2026-11-17.md](docs/CROSS-AUDIT-PY-RS-2026-11-17.md) — Python ↔ Rust 行为交叉核对
 - [docs/CONFIG-FIX-2026-11-17.md](docs/CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 实机修复
+- [docs/GUI-FIX-2026-11-16.md](docs/GUI-FIX-2026-11-16.md) — GUI 交互与布局修复记录
 - [docs/PERF-2026-11-17.md](docs/PERF-2026-11-17.md) — 文件日志与热路径性能实测
 - [docs/BENCHMARK.md](docs/BENCHMARK.md) — 与 Python 版性能对比

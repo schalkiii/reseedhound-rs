@@ -1,4 +1,4 @@
-//! sh-engine：流水线/网络层（M2 实现，当前占位）
+//! sh-engine：网络与流水线层（扫描 → 站点匹配 → 下载 → 添加下载器）
 
 pub mod cookiecloud;
 pub mod downloader;
