@@ -241,7 +241,18 @@ fn site_handler(state: &MockState, method: &str, path: &str, _body: &str) -> Res
 struct Harness {
     engine: ReseedEngine,
     state: Arc<MockState>,
-    _dir: std::path::PathBuf,
+    /// 必须放在最后一个字段：Harness 的自定义 Drop 先执行，字段按声明顺序析构，
+    /// 只有引擎（含 SQLite 句柄）已释放，TempDir 的清理才能删掉文件。
+    _dir: TempDir,
+}
+
+struct TempDir(std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // Windows 上还有句柄时删除会失败；失败只是留下 ≤1MB 目录，不影响断言。
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 async fn build_harness(qb_state: Arc<MockState>, site_state: Arc<MockState>) -> Harness {
@@ -321,7 +332,7 @@ scheduler:
     Harness {
         engine,
         state: qb_state,
-        _dir: dir,
+        _dir: TempDir(dir),
     }
 }
 
@@ -329,14 +340,6 @@ fn local_pieces_hash(local_torrent: &[u8]) -> String {
     sh_core::parser::parse_bytes(local_torrent, "movie.torrent", "")
         .unwrap()
         .pieces_hash
-}
-
-impl Drop for Harness {
-    fn drop(&mut self) {
-        // 临时目录自带 cache.db；Windows 上句柄未释放时删除会失败，忽略即可，
-        // 只是清理 %TEMP%，不影响断言。
-        let _ = std::fs::remove_dir_all(&self._dir);
-    }
 }
 
 // ---------- 用例 ----------
