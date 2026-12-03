@@ -206,12 +206,14 @@ fn main() {
     };
 
     // 托盘（独立线程，始终常驻，与配置状态无关）
+    let tray_status = Arc::new(Mutex::new("ReseedHound RS - 空闲".to_string()));
     let (tray_tx, tray_rx) = std::sync::mpsc::channel::<TrayCommand>();
     {
         let tray_trigger = trigger_tx.clone();
         let tray_stop = stop_tx.clone();
+        let tray_status = tray_status.clone();
         std::thread::spawn(move || {
-            if let Err(e) = tray::run_tray(tray_rx, tray_trigger, tray_stop) {
+            if let Err(e) = tray::run_tray(tray_rx, tray_trigger, tray_stop, tray_status) {
                 tracing::error!("托盘异常: {e}");
             }
         });
@@ -377,7 +379,15 @@ fn main() {
         .expect("open window");
 
         // 定时刷新（500ms 轮询共享状态）
+        let status_state = state.clone();
+        let status_slot = tray_status.clone();
         cx.spawn(async move |cx: &mut AsyncApp| loop {
+            if let Ok(state) = status_state.lock() {
+                let text = tray::status_text(&state);
+                if let Ok(mut slot) = status_slot.lock() {
+                    *slot = text;
+                }
+            }
             if cx.update(|cx| cx.refresh_windows()).is_err() {
                 break;
             }

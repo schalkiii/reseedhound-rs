@@ -4,11 +4,45 @@
 //! “退出”会先给主窗口发 WM_CLOSE 并置退出标志，让 GPUI 正常走关窗/退出流程；
 //! 直接点窗口关闭按钮则只隐藏到托盘（见 window_focus.rs）。
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use crate::dashboard::RunState;
 
 #[derive(Clone)]
 pub enum TrayCommand {
     Quit,
+}
+
+/// 把共享运行状态压成托盘提示文字。Windows 托盘提示最长 127 个字符，
+/// 这里按字符截断，避免中文被按字节切坏。
+pub fn status_text(state: &RunState) -> String {
+    let mode = if state.dry_run {
+        "演练"
+    } else if state.scheduler_on {
+        "定时"
+    } else {
+        "手动"
+    };
+    let text = if state.running {
+        if state.progress_total > 0 {
+            format!(
+                "ReseedHound RS - 辅种中 · {} {}/{}",
+                state.progress_label, state.progress_done, state.progress_total
+            )
+        } else {
+            format!("ReseedHound RS - 辅种中（{mode}）")
+        }
+    } else if state.last_run.is_empty() {
+        format!("ReseedHound RS - 空闲（{mode}）")
+    } else {
+        format!("ReseedHound RS - 空闲（{mode}） · 上次 {}", state.last_run)
+    };
+    if text.chars().count() > 120 {
+        format!("{}...", text.chars().take(117).collect::<String>())
+    } else {
+        text
+    }
 }
 
 /// 托盘主循环：阻塞直到收到退出。
@@ -16,9 +50,10 @@ pub fn run_tray(
     rx: std::sync::mpsc::Receiver<TrayCommand>,
     trigger: tokio::sync::mpsc::Sender<()>,
     stop: tokio::sync::watch::Sender<bool>,
+    status: Arc<Mutex<String>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use tray_icon::menu::{Menu, MenuItem};
-    use tray_icon::TrayIconBuilder;
+    use tray_icon::{TrayIconBuilder, TrayIconEvent};
 
     let open = MenuItem::new("打开仪表盘", true, None);
     let run_now = MenuItem::new("立即辅种", true, None);
@@ -29,13 +64,39 @@ pub fn run_tray(
     menu.append(&quit)?;
 
     let icon = tray_icon()?;
-    let _tray = TrayIconBuilder::new()
+    let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("ReseedHound RS - 辅种引擎")
+        .with_menu_on_left_click(false)
+        .with_tooltip("ReseedHound RS")
         .with_icon(icon)
         .build()?;
+    let mut last_tooltip = String::new();
 
     loop {
+        if let Ok(text) = status.lock() {
+            if *text != last_tooltip {
+                let _ = tray.set_tooltip(Some(text.as_str()));
+                last_tooltip = text.clone();
+            }
+        }
+
+        if let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            let opens_window = matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                } | TrayIconEvent::DoubleClick {
+                    button: tray_icon::MouseButton::Left,
+                    ..
+                }
+            );
+            if opens_window {
+                crate::window_focus::focus_main_window();
+            }
+        }
+
         if let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
             if event.id == open.id() {
                 crate::window_focus::focus_main_window();
@@ -68,4 +129,37 @@ fn tray_icon() -> Result<tray_icon::Icon, Box<dyn std::error::Error>> {
     let image = image::load_from_memory(APP_ICON_PNG)?.to_rgba8();
     let (width, height) = image.dimensions();
     Ok(tray_icon::Icon::from_rgba(image.into_raw(), width, height)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_text;
+    use crate::dashboard::RunState;
+
+    #[test]
+    fn status_text_shows_idle_and_last_run() {
+        let state = RunState {
+            scheduler_on: true,
+            last_run: "2026-12-04 07:00 · 成功 3 / 失败 0 / 耗时 12.5s".into(),
+            ..RunState::default()
+        };
+        let text = status_text(&state);
+        assert!(text.contains("空闲（定时）"));
+        assert!(text.contains("成功 3"));
+    }
+
+    #[test]
+    fn status_text_shows_progress_and_stays_short() {
+        let state = RunState {
+            running: true,
+            progress_label: "阶段3 添加".into(),
+            progress_done: 120,
+            progress_total: 400,
+            ..RunState::default()
+        };
+        let text = status_text(&state);
+        assert!(text.contains("辅种中"));
+        assert!(text.contains("120/400"));
+        assert!(text.chars().count() <= 120);
+    }
 }
