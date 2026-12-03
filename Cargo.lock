@@ -5535,7 +5535,9 @@ version = "0.2.2"
 dependencies = [
  "anyhow",
  "chrono",
+ "embed-resource",
  "gpui",
+ "image",
  "serde",
  "serde_yaml",
  "sh-core",
@@ -5545,6 +5547,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -31,6 +31,8 @@ pub struct RunState {
     /// 站点明细（最近一轮）。
     pub sites: Vec<sh_engine::scheduler::SiteCycleSummary>,
     pub log_lines: Vec<String>,
+    /// 日志追加序号：即使环形缓冲已满（行数不变）也能触发自动滚底。
+    pub log_seq: u64,
     /// 演练模式（CLI --dry_run 对应）：只查询不添加种子。
     pub dry_run: bool,
     /// 最近一次工具动作（sync-cookies / check-dead / weekly-report）的结果文本。
@@ -61,6 +63,7 @@ impl RunState {
         if self.log_lines.len() > 400 {
             self.log_lines.remove(0);
         }
+        self.log_seq = self.log_seq.wrapping_add(1);
     }
 }
 
@@ -99,8 +102,25 @@ pub struct Dashboard {
     pub site_names: Vec<String>,
     /// 日志面板滚动句柄（自动滚到底部）
     pub log_scroll: ScrollHandle,
-    /// 上次渲染的日志行数（变化时触达底部）
-    pub last_log_len: usize,
+    /// 上次渲染的日志序号（变化时触达底部）
+    pub last_log_seq: u64,
+}
+
+/// 日志滚动条拖拽载荷：记录轨道/滑块几何，拖动时换算为滚动偏移。
+struct LogScrollDrag {
+    track_h: f32,
+    thumb_h: f32,
+    max_offset: f32,
+    grab_y: f32,
+}
+
+/// 拖拽时跟随鼠标的占位视图（滚动条不需要可见的拖影）。
+struct LogScrollGhost;
+
+impl Render for LogScrollGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().w(px(0.)).h(px(0.))
+    }
 }
 
 impl Dashboard {
@@ -251,13 +271,29 @@ impl Render for Dashboard {
         let picker_open = self.picker_open;
         let site_names = self.site_names.clone();
 
-        // 日志自动滚到底部：行数变化时把偏移推到 max（用上一帧布局值，下一帧刷新到位），
-        // 手动上滚后只要没有新行就不会被强行拽回底部。
-        if s.log_lines.len() != self.last_log_len {
-            self.last_log_len = s.log_lines.len();
-            let bottom = self.log_scroll.max_offset().height;
-            self.log_scroll.set_offset(point(px(0.), bottom));
+        // 日志自动滚到底部：日志序号变化（即使 400 行环形缓冲已满、行数不变）
+        // 就请求下一次布局滚到末尾；手动上滚后没有新日志不会被拽回。
+        if s.log_seq != self.last_log_seq {
+            self.last_log_seq = s.log_seq;
+            self.log_scroll.scroll_to_bottom();
         }
+
+        // 自绘滚动条几何：gpui 0.2 只预留滚动条宽度，不绘制滑块。
+        let log_view_h = f32::from(self.log_scroll.bounds().size.height);
+        let log_max = f32::from(self.log_scroll.max_offset().height);
+        let log_offset = -f32::from(self.log_scroll.offset().y);
+        let track_h = (log_view_h - 12.0).max(0.0);
+        let thumb_h = if log_max > 0.5 && track_h > 0.0 {
+            (log_view_h * log_view_h / (log_view_h + log_max)).clamp(24.0_f32.min(track_h), track_h)
+        } else {
+            0.0
+        };
+        let thumb_top = if log_max > 0.5 && track_h > thumb_h {
+            (log_offset / log_max).clamp(0.0, 1.0) * (track_h - thumb_h)
+        } else {
+            0.0
+        };
+        let show_scrollbar = log_max > 0.5 && thumb_h > 0.0;
 
         div()
             .flex()
@@ -485,27 +521,93 @@ impl Render for Dashboard {
                                     .collect::<Vec<_>>()
                             }),
                     )
-                    // 日志面板（终端风）
+                    // 日志面板（终端风 + 自绘滚动条）
                     .child(
                         div()
-                            .id("log-panel")
-                            .track_scroll(&self.log_scroll)
                             .flex_1()
                             .min_h_0()
-                            .rounded_md()
-                            .bg(theme::INPUT_BG)
-                            .p_3()
-                            .overflow_y_scroll()
+                            .relative()
+                            .on_drag_move(cx.listener(
+                                |this, event: &DragMoveEvent<LogScrollDrag>, _window, cx| {
+                                    let Some(drag) =
+                                        event.dragged_item().downcast_ref::<LogScrollDrag>()
+                                    else {
+                                        return;
+                                    };
+                                    // 轨道上下各留 6px；鼠标位置换算成轨道内的相对坐标。
+                                    let local_y =
+                                        f32::from(event.event.position.y - event.bounds.top())
+                                            - 6.0;
+                                    let travel = (drag.track_h - drag.thumb_h).max(1.0);
+                                    let top = (local_y - drag.grab_y).clamp(0.0, travel);
+                                    let ratio = top / travel;
+                                    this.log_scroll
+                                        .set_offset(point(px(0.), px(-ratio * drag.max_offset)));
+                                    cx.notify();
+                                },
+                            ))
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(theme::TEXT_DIM)
-                                    .font_family("Consolas")
-                                    .line_height(relative(1.6))
-                                    .child(if s.log_lines.is_empty() {
-                                        "等待运行…".to_string()
+                                    .id("log-panel")
+                                    .track_scroll(&self.log_scroll)
+                                    .size_full()
+                                    .rounded_md()
+                                    .bg(theme::INPUT_BG)
+                                    .p_3()
+                                    .pr_5()
+                                    .overflow_y_scroll()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme::TEXT_DIM)
+                                            .font_family("Consolas")
+                                            .line_height(relative(1.6))
+                                            .child(if s.log_lines.is_empty() {
+                                                "等待运行…".to_string()
+                                            } else {
+                                                s.log_lines.join("\n")
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("log-scrollbar")
+                                    .absolute()
+                                    .top(px(6.))
+                                    .bottom(px(6.))
+                                    .right(px(4.))
+                                    .w(px(6.))
+                                    .rounded_full()
+                                    .bg(if show_scrollbar {
+                                        theme::DIVIDER
                                     } else {
-                                        s.log_lines.join("\n")
+                                        theme::TRANSPARENT
+                                    })
+                                    .children(if show_scrollbar {
+                                        vec![div()
+                                            .id("log-scrollbar-thumb")
+                                            .absolute()
+                                            .left(px(0.))
+                                            .top(px(thumb_top))
+                                            .w_full()
+                                            .h(px(thumb_h))
+                                            .rounded_full()
+                                            .bg(theme::TEXT_FAINT)
+                                            .cursor_pointer()
+                                            .hover(|this| this.bg(theme::ACCENT))
+                                            .on_drag(
+                                                LogScrollDrag {
+                                                    track_h,
+                                                    thumb_h,
+                                                    max_offset: log_max,
+                                                    grab_y: thumb_h / 2.0,
+                                                },
+                                                |_info, _position, _window, cx| {
+                                                    cx.new(|_| LogScrollGhost)
+                                                },
+                                            )]
+                                    } else {
+                                        vec![]
                                     }),
                             ),
                     ),
@@ -846,5 +948,21 @@ impl Dashboard {
                     .pt_4()
                     .child(settings),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RunState;
+
+    #[test]
+    fn log_seq_keeps_advancing_after_ring_buffer_is_full() {
+        let mut state = RunState::default();
+        for index in 0..450 {
+            state.push_log(format!("line {index}"));
+        }
+        assert_eq!(state.log_lines.len(), 400);
+        assert_eq!(state.log_seq, 450);
+        assert_eq!(state.log_lines.last().map(String::as_str), Some("line 449"));
     }
 }

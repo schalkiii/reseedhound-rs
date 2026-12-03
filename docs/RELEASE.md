@@ -9,6 +9,8 @@
   会抢占 MSVC 的链接器，走 MSVC 会报 `link: extra operand`，所以本地只能 GNU
 - `fxc.exe`（Windows SDK 自带）。本机没有 SDK，用 `GPUI_FXC_PATH` 指向现成的一份：
   `D:\workspace\sdk-fxc\cpp\c\bin\10.0.26100.0\x64\fxc.exe`
+- GNU 工具链嵌入 exe 图标需要 `windres.exe`（本机在
+  `C:\CommonTools\scoop\apps\mingw\current\bin\windres.exe`）；MSVC 工具链则需要 `rc.exe`
 
 ## 步骤
 
@@ -31,6 +33,9 @@ cargo build --release --workspace --locked
   大小与 sha256。`deploy/` 不入库，这份文件是判断「部署的 exe 对应哪次提交」的唯一依据
 - 快速自检：`deploy\reseedhound.exe reseed --dry-run --site __none__ --no-feishu` 会只跑阶段 1，
   应打印扫描总数并正常退出
+- GUI 快速自检（不要直接启动 deploy 里的生产配置）：把 `deploy\reseedhound-gui.exe` 复制到
+  一个有安全 `config.yaml`（`scheduler.enabled: false`）的临时目录，启动后确认窗口、托盘图标、
+  日志跟随；点 X 应收进托盘且进程仍在；再双击 exe 应恢复窗口；托盘/仪表盘“退出”应结束进程
 
 ## 发布
 

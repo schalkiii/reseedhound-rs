@@ -16,6 +16,12 @@ reseedhound.exe        # CLI（无参数 = 启动 GUI）
 `config.yaml` / `sites.yaml` 放 exe 同目录（模板见 `crates/sh-app/assets/*.example.yaml`，
 或首启向导自动生成）。文件日志 `logs/reseed.log`（凭据脱敏 + 按轮次裁剪）。
 
+## GUI 常驻行为
+
+- 同一时间只允许一个 GUI 实例；重复双击 exe 会唤醒已有窗口，不会再起一套调度器。
+- 点窗口右上角关闭只收进系统托盘，后台调度继续；右键托盘图标可“打开仪表盘 / 立即辅种 / 退出”。
+- 托盘“退出”和仪表盘底部“退出”才会真正结束进程。
+
 ## CLI 命令面
 
 ```
@@ -40,13 +46,14 @@ cargo build --release
 
 产物：`target/release/reseedhound.exe` + `target/release/reseedhound-gui.exe`。
 GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需要 `fxc.exe`（Windows SDK
-自带），没有 SDK 时设置 `GPUI_FXC_PATH` 指向已有的 fxc。
+自带），没有 SDK 时设置 `GPUI_FXC_PATH` 指向已有的 fxc。exe 图标由 `build.rs` 嵌入
+`assets/app.rc`：GNU 工具链需要 `windres.exe`，MSVC 工具链需要 `rc.exe`。
 
 ## 测试与门禁
 
 ```
 cargo fmt --all -- --check                    # 格式
-cargo test --workspace                        # 98 个测试
+cargo test --workspace                        # 99 个测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -70,6 +77,7 @@ crates/
 
 - [docs/PYTHON-INDEX.md](docs/PYTHON-INDEX.md) — Python 版行为规格基线
 - [docs/RUST-PLAN.md](docs/RUST-PLAN.md) — 重写计划与里程碑
+- [docs/ROADMAP-2026-12-04.md](docs/ROADMAP-2026-12-04.md) — 当前后续开发路线（托盘常驻、运行记录、日志操作）
 - [docs/AUDIT-REPORT-2026-12-02-R2.md](docs/AUDIT-REPORT-2026-12-02-R2.md) — 最新一轮审计（含执行结果）
 - [docs/AUDIT-REPORT-2026-12-02.md](docs/AUDIT-REPORT-2026-12-02.md) — 前一轮审计与 Python/Rust 配置差异
 - [docs/AUDIT-REPORT-2026-11-17.md](docs/AUDIT-REPORT-2026-11-17.md) — 审计四轮记录
@@ -81,3 +89,4 @@ crates/
 - [docs/PERF-2026-11-17.md](docs/PERF-2026-11-17.md) — 文件日志与热路径性能实测
 - [docs/BENCHMARK.md](docs/BENCHMARK.md) — 与 Python 版性能对比
 - [docs/RELEASE.md](docs/RELEASE.md) — 本机出 release 包的步骤与产物标记
+- GUI 视觉记录：[日志面板改前改后](docs/GUI-日志面板-改前改后.png)、[应用图标](docs/GUI-应用图标.png)、[托盘图标改前改后](docs/GUI-托盘图标-改前改后.png)

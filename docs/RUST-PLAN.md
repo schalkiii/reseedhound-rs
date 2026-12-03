@@ -40,19 +40,22 @@ reseedhound-rs/
 
 ## 实施进度（2026-11-17 更新；M1-M6 全部完成，本文档已收口，后续进展见 AGENTS.md）
 
+> 2026-12-04 补充：M4 的单实例互斥、托盘“打开仪表盘”、关闭窗口收进托盘已完成；
+> 托盘暂停/恢复调度、动态状态提示、开机自启列入 `docs/ROADMAP-2026-12-04.md`，尚未实施。
+
 - ✅ M1 sh-core：bencode 零拷贝/parser(golden)/config/cache/stats/report/site_table
 - ✅ M2 sh-engine：site_client/downloader/hdarea/jackett/feishu/seeder/scheduler
-  + **cookiecloud**（AES-256-CBC EVP_BytesToKey 解密 + 域名匹配 + 写回 sites.yaml + 调度器每轮前置同步）
-  + **savept**（分页拉取死亡名单 + 三级匹配 high/medium + check-dead --apply 文本行禁用写回）
+  - **cookiecloud**（AES-256-CBC EVP_BytesToKey 解密 + 域名匹配 + 写回 sites.yaml + 调度器每轮前置同步）
+  - **savept**（分页拉取死亡名单 + 三级匹配 high/medium + check-dead --apply 文本行禁用写回）
 - ✅ M3 sh-cli：clap 4 子命令（reseed/schedule/sync-cookies/check-dead/weekly-report/gui）
 - ✅ M4+M5 合并为 sh-app：GPUI 仪表盘 + 首启向导 + 设置页 + tray-icon 托盘
 - ✅ M6 验证/优化/交付：76 测试全绿（sh-core 35 + sh-engine 32 + sh-app 9）；clippy 项目代码 0 警告；
   benchmark 10k 种子 Python 3.28s vs Rust 1.59s（2.0×，见 docs/BENCHMARK.md）；
-  tag v0.1.0 已发布（git init + 4 commits，身份 schalkiii@github.com）
+  tag v0.1.0 已发布（git init + 4 commits，身份 <schalkiii@github.com>）
 - ✅ 二轮深化（GUI 大改版 + 审计修复，2026-11-16 晚）：
-  + GUI 7 模块重构（theme/text_input/config_store/setup_wizard/dashboard/settings/tray）：
+  - GUI 7 模块重构（theme/text_input/config_store/setup_wizard/dashboard/settings/tray）：
     首启向导、配置编辑页（下载器/调度/站点增删改）、视觉体系升级
-  + 审计修复 6 项：--mode 死参数接通、HDArea dl_token 短效直链传递、
+  - 审计修复 6 项：--mode 死参数接通、HDArea dl_token 短效直链传递、
     signin 匹配、死种持久化接通（record_dead）、源种子前置状态检查、
     stats_shared 死代码删除（详见 docs/AUDIT-2026-11-16.md 二轮章节）
 - ✅ 三轮 + GUI 轮 + 审美轮（2026-11-17）：文件日志/weekly-report/SEEDHOUND_MODE/reseed 自动升级；
@@ -63,6 +66,7 @@ reseedhound-rs/
 ## 2. 里程碑
 
 ### M1 — sh-core（纯逻辑层）
+
 - `bencode`: 游标解析 + `RawValue`（记录字节区间）；`parse_torrent()` 返回 info 原始字节引用
 - `hash`: sha1_hex / info_hash(原始字节区间直接 SHA1) / pieces_hash
 - `config`: serde 反序列化 + DEFAULTS 合并 + 未知字段告警（两遍：Value 预扫描→强类型）
@@ -72,6 +76,7 @@ reseedhound-rs/
 - **验收**: golden 三值通过 + bdecode 行为矩阵通过 + 老库兼容测试
 
 ### M2 — sh-engine（网络与流水线）
+
 - `site_client`: 限流/退避/错误分类（reason 枚举全量对齐 INDEX §4.3）/死种缓存/HTML 检测
 - `downloader`: trait Downloader + qB(手写 REST, 三态判定, pausedUP/stoppedUP) + TR(JSON-RPC)
 - `hdarea` / `jackett` / `cookiecloud` / `savept` / `feishu`
@@ -80,21 +85,25 @@ reseedhound-rs/
 - **验收**: 引擎层单测（mock HTTP server, axum）+ 与 Python 版错误分类矩阵逐条对照
 
 ### M3 — sh-cli
+
 - clap 子命令 4 个 + SEEDHOUND_MODE
 - **验收**: `reseedhound.exe --help` / dry-run 冒烟
 
 ### M4 — sh-tray（Windows 托盘）
+
 - tray-icon 托盘 + 右键菜单（立即辅种/打开仪表盘/暂停调度/退出）
 - 后台跑 scheduler；单实例互斥（named mutex）；开机自启（注册表 Run 键，可选项）
 - **验收**: 托盘常驻 + 定时轮次 + 菜单触发即时辅种
 
 ### M5 — sh-gui（GPUI 仪表盘）
+
 - 布局: 顶部状态条(运行状态/下轮倒计时) + 左侧 8 指标卡 + 右下站点表(四档状态灯) + 底部日志流
 - 数据通道: mpsc → GPUI Entity；引擎在独立 tokio 线程跑，GUI 只读快照
 - 与托盘整合: 托盘是主进程，GUI 窗口可开关
 - **验收**: 仪表盘实时刷新一轮 dry-run 的进度与统计
 
 ### M6 — 验证/优化/交付
+
 - cargo test 全绿（目标 ≥60 测试覆盖核心行为矩阵）
 - benchmark: 生成 10k 合成种子，Python bdecode vs Rust 解析耗时对照
 - release 构建: 体积/内存/启动时间测量，写入 docs/BENCHMARK.md

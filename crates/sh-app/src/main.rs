@@ -17,9 +17,11 @@ mod config_store;
 mod dashboard;
 mod settings;
 mod setup_wizard;
+mod single_instance;
 mod text_input;
 mod theme;
 mod tray;
+mod window_focus;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -99,7 +101,7 @@ impl RootView {
             picker_open: false,
             site_names: Vec::new(),
             log_scroll: gpui::ScrollHandle::new(),
-            last_log_len: 0,
+            last_log_seq: 0,
         });
         *self = RootView::Dash(dash);
         cx.notify();
@@ -116,6 +118,11 @@ impl Render for RootView {
 }
 
 fn main() {
+    // 单实例：第二次启动只把已有窗口拉到前台，不再起第二套调度器/托盘。
+    let Some(_instance_guard) = single_instance::acquire() else {
+        return;
+    };
+
     // 双击运行时工作目录是 exe 所在目录，统一锚定到 exe 旁的 config.yaml / sites.yaml。
     let exe_dir = std::env::current_exe()
         .ok()
@@ -304,13 +311,23 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("ReseedHound RS".into()),
+                    title: Some(window_focus::MAIN_WINDOW_TITLE.into()),
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(window_bounds)),
                 ..Default::default()
             },
-            move |_window, cx| {
+            move |window, cx| {
+                // 关闭按钮只收进托盘；托盘「退出」通过 request_exit_and_close 发 WM_CLOSE
+                // 并置退出标志，这里才会真正关窗。
+                window.on_window_should_close(cx, |_window, _cx| {
+                    if window_focus::exit_requested() {
+                        true
+                    } else {
+                        window_focus::hide_main_window();
+                        false
+                    }
+                });
                 let parts = dash_parts.clone();
                 if has_config {
                     cx.new(|cx| {
@@ -325,7 +342,7 @@ fn main() {
                             picker_open: false,
                             site_names: Vec::new(),
                             log_scroll: gpui::ScrollHandle::new(),
-                            last_log_len: 0,
+                            last_log_seq: 0,
                         });
                         RootView::Dash(dash)
                     })
