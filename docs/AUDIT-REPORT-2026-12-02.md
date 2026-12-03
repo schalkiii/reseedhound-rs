@@ -1,5 +1,8 @@
 # ReseedHound-rs 审计报告（2026-12-02）
 
+> 历史快照（2026-12-02）。当前状态、测试数和下一步见 [AGENTS.md](../AGENTS.md) 与
+> [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md)；本文只代表当时。
+
 ## 一、现状描述
 
 - 规模：Cargo workspace 4 个 crate，33 个 `.rs` 文件、约 12,200 行；`sh-core`（纯逻辑）→ `sh-engine`（网络/三阶段流水线）→ `sh-cli` / `sh-app`（GPUI GUI + 托盘）。

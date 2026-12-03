@@ -1,7 +1,10 @@
 # ReseedHound-rs 全量 Rust 重写计划
 
+> 历史计划（已收口）。当前状态、测试数和下一步见 [AGENTS.md](../AGENTS.md) 与
+> [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md)；本文的里程碑和测试数是当时计划/快照。
+
 > 规格基线: docs/PYTHON-INDEX.md (Python commit 1cf73a4)
-> 目标: 单二进制原生 exe + GPUI 图形界面/仪表盘 + Windows 托盘常驻
+> 目标: 原生 exe（CLI + GPUI 图形界面 + Windows 托盘）
 
 ## 0. 技术选型（已验证）
 

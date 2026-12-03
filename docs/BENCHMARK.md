@@ -1,5 +1,8 @@
 # ReseedHound-rs Benchmark：种子解析性能对照
 
+> 历史性能快照（2026-11-16）。当前状态、测试数和下一步见 [AGENTS.md](../AGENTS.md) 与
+> [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md)；本文只代表当时。
+
 日期：2026-11-16 · 环境：Intel Arc 130T 本机 / Windows / Rust 1.99.1 / Python 3.13
 
 ## 测试方法

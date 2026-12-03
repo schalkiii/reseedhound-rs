@@ -1,5 +1,8 @@
 # ReseedHound-rs 审计报告（2026-11-17）
 
+> 历史快照（2026-11-17）。当前状态、测试数和下一步见 [AGENTS.md](../AGENTS.md) 与
+> [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md)；本文只代表当时。
+>
 > 审计范围：`reseedhound-rs` 全部 33 个 Rust 源文件 + 5 份 docs + AGENTS.md + 构建配置。
 > 对照基线：Python 版（`../ReseedHound`，commit 1cf73a4，见 docs/PYTHON-INDEX.md）。
 > 本报告只登记问题与建议，不含改动。执行阶段请配合 software-improvement 的改动纪律。
@@ -10,7 +13,7 @@
 - **结构**：依赖方向 app/cli → engine → core 单向；core 无网络依赖（rayon 并行解析）；engine 承载网络与三阶段流水线；app 为 GPUI GUI + 托盘。
 - **测试**：76 个单测（core 35 / engine 32 / app 9），抽查断言质量良好（真断言 + golden 输出检查，无「跑通即通过」）。E2E 覆盖：weekly-report 5 轮日志 fixture 归因测试。
 - **文档**：docs/ 五份（RUST-PLAN / AUDIT-2026-11-16 / BENCHMARK / GUI-FIX / PYTHON-INDEX）+ AGENTS.md，均与代码现状基本一致。
-- **规范**：clippy --workspace --all-targets 项目代码 0 警告；.gitignore 完备（target/data/含密钥配置均排除）；git 历史干净（4 commits，身份 schalkiii@github.com）。
+- **规范**：clippy --workspace --all-targets 项目代码 0 警告；.gitignore 完备（target/data/含密钥配置均排除）；git 历史干净（4 commits，身份 <schalkiii@github.com>）。
 - **整体水平**：三轮审计后的成熟度较高，本次审计聚焦移植缺口与残留冗余。
 
 ## 2. 问题清单
@@ -128,6 +131,7 @@
 | 中 | A6 RUST-PLAN 收口 | **可并行**（独立文件） |
 
 执行分组建议：
+
 - **组一（引擎侧，串行）**：A1 → A2 → A3，每步 `cargo test -p sh-engine` 全绿再进。
 - **组二（可并行）**：A4 / A5 / A6 互不重叠，可任意穿插。
 

@@ -1,5 +1,8 @@
 # ReseedHound RS 审计报告（2026-12-02 第二轮）
 
+> 历史快照（2026-12-02）。当前状态、测试数和下一步见 [AGENTS.md](../AGENTS.md) 与
+> [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md)；本文只代表当时。
+
 审计对象：`D:\workspace\reseedhound-rs`（commit `9c297aa`，工作区干净）
 审计方式：全量读代码 + `cargo test --workspace` + `cargo clippy --workspace --all-targets` + `cargo fmt --check`
 本报告只登记问题与改法；实际修复在后续提交中完成。

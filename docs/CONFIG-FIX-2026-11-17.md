@@ -1,5 +1,8 @@
 # 配置读写与 qB 5.x 连接实机修复记录
 
+> 历史快照（2026-11-17）。当前状态、测试数和下一步见 [AGENTS.md](../AGENTS.md) 与
+> [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md)；本文只代表当时。
+
 日期：2026-11-17 · 状态：✅ 85 测试全通过 / clippy 0 警告 / 真实 config.yaml + sites.yaml（100 站）+ qB 5.3.0 实机验证通过
 
 ## 1. 现象
@@ -8,7 +11,7 @@
 
 | 现象 | 证据 |
 |---|---|
-| GUI 设置页看不到已配置的 qB 端口 | `deploy/config.yaml` 中 `port: ` 为空；GUI 显示空值 |
+| GUI 设置页看不到已配置的 qB 端口 | `deploy/config.yaml` 中 `port:` 为空；GUI 显示空值 |
 | 点「保存全部」报错 / 保存后引擎起不来 | `logs/reseed.log`: `config 重读失败(沿用旧配置): invalid type: integer '1357924', expected a string`；重启后 `配置加载失败，调度未启动: ...` |
 | 引擎连不上下载器 | `[ERROR] 引擎启动失败: 下载器连接失败`（端口被清空后回退 8080；即便端口正确，qB 5.x 也会失败——见 §2.4） |
 
@@ -22,7 +25,7 @@
 
 ### 2.2 写回不加引号（字符串被写成了别的类型）
 
-`save_*` 直接把表单字符串拼进 YAML：`password: 1357924` 落盘后是**整数**，`Config::load` 反序列化 `Option<String>` 直接失败——这就是日志里的 `invalid type: integer '1357924', expected a string`。同理，含 `#`、`: `、首字符 `-`、Windows 反斜杠路径的值都可能写出歧义或非法 YAML。
+`save_*` 直接把表单字符串拼进 YAML：`password: 1357924` 落盘后是**整数**，`Config::load` 反序列化 `Option<String>` 直接失败——这就是日志里的 `invalid type: integer '1357924', expected a string`。同理，含 `#`、冒号加空格、首字符 `-`、Windows 反斜杠路径的值都可能写出歧义或非法 YAML。
 
 ### 2.3 站点补行缩进推断错误（保存直接报「YAML 无效」）
 
@@ -47,7 +50,7 @@
 | 项 | 位置 | 做法 |
 |---|---|---|
 | 标量读取 | `config_store.rs` | 新增 `scalar_text()`：String / Number / Bool 统一转字符串，所有 `load_*_form` 改用它 |
-| 标量写回 | `config_store.rs` | 新增 `yaml_scalar()`：空串→`""`；数字/布尔/null 字面量、含 `#`/`: `/反斜杠/控制字符/首尾空白→双引号转义；其余直出 |
+| 标量写回 | `config_store.rs` | 新增 `yaml_scalar()`：空串→`""`；数字/布尔/null 字面量、含 `#`/冒号加空格/反斜杠/控制字符/首尾空白→双引号转义；其余直出 |
 | 数字字段 | `config_store.rs` | 端口空值→`defaults::DL_PORT`，越界拒写（70000 报错且不动磁盘）；调度间隔 / 并发 / 批量 / Jackett 并发与超时同样校验后写 |
 | 产物校验 | `config_store.rs` | `ensure_valid_config()` / `ensure_valid_sites()`：语法 + **强类型**双重校验（`ConfigFile` / `SitesFile`），类型不合法直接拒写并回报字段级错误 |
 | 块内写回 | `config_store.rs` | `upsert_section_field` 只认一级缩进（避免覆盖 `downloader.source.port`），行内 `{}`/`null` 先展开，补行插到同级字段之后 |

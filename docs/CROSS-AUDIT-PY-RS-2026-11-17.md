@@ -1,5 +1,8 @@
 # Python ↔ Rust 交叉审计（2026-11-17）
 
+> 历史快照（2026-11-17）。当前状态、测试数和下一步见 [AGENTS.md](../AGENTS.md) 与
+> [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md)；本文只代表当时。
+>
 > 对照双方：`D:/workspace/SeedHound`（Python 版，HEAD 1cf73a4）与本仓库（Rust 版）。
 > 目的：把 Rust 开发/实机调试中发现的问题在 Python 侧复查修补，同时反向找 Rust 缺口，
 > 并对照测试覆盖。**验证约束：PT 站点解封前不做真实站点验证（麒麟仅少量验证）**，

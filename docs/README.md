@@ -1,0 +1,53 @@
+# 文档索引与权威边界
+
+> 2026-12-04。这个文件只解决一件事：同一件事有多份说法时，先看哪一份。
+
+## 当前权威
+
+| 文档 | 负责什么 |
+|---|---|
+| [README.md](../README.md) | 用户怎么下载、运行、构建、跑测试 |
+| [AGENTS.md](../AGENTS.md) | Agent 必须遵守的红线、当前状态、下一步入口 |
+| [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md) | 尚未实施的后续功能与优先级 |
+| [RELEASE.md](RELEASE.md) | 本机出 release 包、覆盖 deploy、写 BUILD-INFO 的流程 |
+| [PYTHON-INDEX.md](PYTHON-INDEX.md) | Python 版行为规格基线，Rust 对齐依据 |
+| [REALRUN-2026-12-02.md](REALRUN-2026-12-02.md) | 最近一次真实配置辅种的运行快照 |
+
+`deploy/BUILD-INFO.txt` 是部署产物对应哪次提交、哪个 sha256 的唯一标记，不放进 docs。
+
+## 历史快照
+
+以下文档记录当时的事实和决策，不再代表当前状态。里面的测试数、版本号、待办、性能数字都只属于当时：
+
+- [RUST-PLAN.md](RUST-PLAN.md) — 重写计划（已收口）
+- [AUDIT-2026-11-16.md](AUDIT-2026-11-16.md) — 前三轮审计
+- [AUDIT-REPORT-2026-11-17.md](AUDIT-REPORT-2026-11-17.md) — 第四轮审计
+- [AUDIT-REPORT-2026-12-02.md](AUDIT-REPORT-2026-12-02.md) — 2026-12-02 审计与配置差异
+- [AUDIT-REPORT-2026-12-02-R2.md](AUDIT-REPORT-2026-12-02-R2.md) — 2026-12-02 第二轮审计
+- [GUI-FIX-2026-11-16.md](GUI-FIX-2026-11-16.md) — 早期 GPUI 适配记录
+- [CONFIG-FIX-2026-11-17.md](CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 修复
+- [PERF-2026-11-17.md](PERF-2026-11-17.md) — 性能实测
+- [CROSS-AUDIT-PY-RS-2026-11-17.md](CROSS-AUDIT-PY-RS-2026-11-17.md) — Python ↔ Rust 交叉审计
+- [BENCHMARK.md](BENCHMARK.md) — 解析性能对照
+
+## 版本历史
+
+不单独维护 `CHANGELOG.md`。版本历史以 `git log`、`git tag` 和 GitHub Releases 为准，避免再维护一份会和代码脱节的平行记录：
+
+```powershell
+git log --oneline
+git tag --sort=-v:refname
+gh release list
+```
+
+## GUI 视觉记录
+
+- [日志面板改前改后](GUI-日志面板-改前改后.png)
+- [应用图标](GUI-应用图标.png)
+- [托盘图标改前改后](GUI-托盘图标-改前改后.png)
+
+## 维护规则
+
+- 当前状态、测试数、下一步只写在 AGENTS / README / ROADMAP 三处，其他位置只放指针。
+- 历史文档不追改当时数字；如果结论已过时，在文首标“历史快照”，不要把它改成第二份现状文档。
+- 新增长期文档前先看本索引；同一事实已经有权威文档时，改那一份，不另起一份。

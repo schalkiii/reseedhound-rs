@@ -2,7 +2,7 @@
 
 PT 辅种引擎——ReseedHound（Python，源码在 `D:\workspace\SeedHound`）的全量 Rust 重写。扫描本地种子目录，
 跨 PT 站点匹配同内容种子（pieces_hash / HDArea info_hash / Jackett 三通道），自动添加到
-qBittorrent / Transmission 做种。单二进制、原生 GUI、Windows 托盘常驻。
+qBittorrent / Transmission 做种。原生 exe、GPUI 图形界面、Windows 托盘常驻，不依赖 Python 运行时。
 
 ## 下载与运行
 
@@ -75,18 +75,10 @@ crates/
 
 ## 文档
 
-- [docs/PYTHON-INDEX.md](docs/PYTHON-INDEX.md) — Python 版行为规格基线
-- [docs/RUST-PLAN.md](docs/RUST-PLAN.md) — 重写计划与里程碑
-- [docs/ROADMAP-2026-12-04.md](docs/ROADMAP-2026-12-04.md) — 当前后续开发路线（托盘常驻、运行记录、日志操作）
-- [docs/AUDIT-REPORT-2026-12-02-R2.md](docs/AUDIT-REPORT-2026-12-02-R2.md) — 最新一轮审计（含执行结果）
-- [docs/AUDIT-REPORT-2026-12-02.md](docs/AUDIT-REPORT-2026-12-02.md) — 前一轮审计与 Python/Rust 配置差异
-- [docs/AUDIT-REPORT-2026-11-17.md](docs/AUDIT-REPORT-2026-11-17.md) — 审计四轮记录
-- [docs/AUDIT-2026-11-16.md](docs/AUDIT-2026-11-16.md) — 首轮审计（Python ↔ Rust 行为对齐依据）
-- [docs/REALRUN-2026-12-02.md](docs/REALRUN-2026-12-02.md) — qB 5.3 真实配置辅种记录与问题排查
-- [docs/CROSS-AUDIT-PY-RS-2026-11-17.md](docs/CROSS-AUDIT-PY-RS-2026-11-17.md) — Python ↔ Rust 行为交叉核对
-- [docs/CONFIG-FIX-2026-11-17.md](docs/CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 实机修复
-- [docs/GUI-FIX-2026-11-16.md](docs/GUI-FIX-2026-11-16.md) — GUI 交互与布局修复记录
-- [docs/PERF-2026-11-17.md](docs/PERF-2026-11-17.md) — 文件日志与热路径性能实测
-- [docs/BENCHMARK.md](docs/BENCHMARK.md) — 与 Python 版性能对比
+- [docs/README.md](docs/README.md) — 文档索引、当前权威与历史快照的边界（先看这份）
+- [docs/ROADMAP-2026-12-04.md](docs/ROADMAP-2026-12-04.md) — 当前后续开发路线
+- [docs/REALRUN-2026-12-02.md](docs/REALRUN-2026-12-02.md) — 最近一次真实配置辅种记录
 - [docs/RELEASE.md](docs/RELEASE.md) — 本机出 release 包的步骤与产物标记
-- GUI 视觉记录：[日志面板改前改后](docs/GUI-日志面板-改前改后.png)、[应用图标](docs/GUI-应用图标.png)、[托盘图标改前改后](docs/GUI-托盘图标-改前改后.png)
+- [docs/PYTHON-INDEX.md](docs/PYTHON-INDEX.md) — Python 版行为规格基线
+
+历史审计、性能、配置修复和 GUI 适配记录统一收在 [docs/README.md](docs/README.md) 的“历史快照”一节。
