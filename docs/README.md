@@ -26,6 +26,7 @@
 - [AUDIT-REPORT-2026-12-02-R2.md](AUDIT-REPORT-2026-12-02-R2.md) — 2026-12-02 第二轮审计
 - [AUDIT-REPORT-2026-12-04-R3.md](AUDIT-REPORT-2026-12-04-R3.md) — 运行历史增量审计（当轮已修复）
 - [AUDIT-REPORT-2026-12-04-R4.md](AUDIT-REPORT-2026-12-04-R4.md) — 首次收进托盘提示增量审计（当轮已修复）
+- [AUDIT-REPORT-2026-12-04-R5.md](AUDIT-REPORT-2026-12-04-R5.md) — v0.2.3 发布后复审（无新增阻断项）
 - [COVERAGE-2026-12-04.md](COVERAGE-2026-12-04.md) — sh-core + sh-engine 的 llvm-cov 行覆盖率快照
 - [GUI-FIX-2026-11-16.md](GUI-FIX-2026-11-16.md) — 早期 GPUI 适配记录
 - [CONFIG-FIX-2026-11-17.md](CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 修复
