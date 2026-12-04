@@ -6,7 +6,7 @@ qBittorrent / Transmission 做种。原生 exe、GPUI 图形界面、Windows 托
 
 ## 下载与运行
 
-Release 附两个 exe，放同一目录：
+Release 附两个 exe，放同一目录。当前版本：[v0.2.3](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.3)。
 
 ```
 reseedhound-gui.exe    # GUI（无配置时进首启向导）
