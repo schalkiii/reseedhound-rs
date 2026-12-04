@@ -19,7 +19,8 @@ reseedhound.exe        # CLI（无参数 = 启动 GUI）
 ## GUI 常驻行为
 
 - 同一时间只允许一个 GUI 实例；重复双击 exe 会唤醒已有窗口，不会再起一套调度器。
-- 点窗口右上角关闭只收进系统托盘，后台调度继续；右键托盘图标可“打开仪表盘 / 立即辅种 / 退出”。
+- 点窗口右上角关闭只收进系统托盘，后台调度继续；首次关闭会弹一次系统托盘提示，
+  之后不再重复（标记文件 `data/.tray-hint-shown`）。右键托盘图标可“打开仪表盘 / 立即辅种 / 退出”。
 - 托盘“退出”和仪表盘底部“退出”才会真正结束进程。
 - 每轮辅种摘要写入 `data/cache.db` 的 `run_history`（最近 200 轮）；仪表盘顶部显示最近 3 条，
   “历史”页可看最近 20 条的开始时间、触发方式、模式、数量与错误摘要。
@@ -48,14 +49,15 @@ cargo build --release
 
 产物：`target/release/reseedhound.exe` + `target/release/reseedhound-gui.exe`。
 GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需要 `fxc.exe`（Windows SDK
-自带），没有 SDK 时设置 `GPUI_FXC_PATH` 指向已有的 fxc。exe 图标由 `build.rs` 嵌入
-`assets/app.rc`：GNU 工具链需要 `windres.exe`，MSVC 工具链需要 `rc.exe`。
+自带），没有 SDK 时设置 `GPUI_FXC_PATH` 指向已有的 fxc。`assets/app.rc` 是资源模板，
+`build.rs` 会用 `Cargo.toml` 的版本号替换 `VERSIONINFO` 占位符，再把图标和版本信息嵌入 exe；
+改版本只改 `Cargo.toml`。GNU 工具链需要 `windres.exe`，MSVC 工具链需要 `rc.exe`。
 
 ## 测试与门禁
 
 ```
 cargo fmt --all -- --check                    # 格式
-cargo test --workspace                        # 106 个测试
+cargo test --workspace                        # 109 个测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 

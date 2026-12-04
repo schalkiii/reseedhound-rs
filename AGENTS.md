@@ -8,7 +8,7 @@ PT 站辅种引擎的 Rust 全量重写（原 Python 版见 `D:/workspace/SeedHo
 
 ```bash
 cargo build --release          # 产物 target/release/
-cargo test --workspace         # 106 个测试
+cargo test --workspace         # 109 个测试
 cargo clippy --workspace --all-targets   # 项目代码应保持 0 警告
 ./target/release/reseedhound-gui.exe    # GUI（无配置时进首启向导）
 ./target/release/reseedhound.exe        # CLI（无参数=启动 GUI）
@@ -16,6 +16,7 @@ cargo clippy --workspace --all-targets   # 项目代码应保持 0 警告
 
 配置：`config.yaml` / `sites.yaml` 放 exe 同目录（模板见 `crates/sh-app/assets/*.example.yaml`）。
 GUI 常驻行为：同一时间只允许一个实例，重复启动会唤醒已有窗口；点窗口关闭按钮收进托盘，
+首次关闭弹一次系统托盘提示并写 `data/.tray-hint-shown`，之后不再重复；
 托盘或仪表盘的“退出”才结束进程。托盘菜单：打开仪表盘 / 立即辅种 / 暂停调度 / 恢复调度 / 退出（右键弹出）；悬停显示空闲或本轮进度，单击或双击图标也能打开仪表盘。
 
 CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedule` / `sync-cookies` /
@@ -26,7 +27,7 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 
 - Cargo workspace 4 crate：`sh-core`（纯逻辑）→ `sh-engine`（网络/流水线）→ `sh-cli` / `sh-app`
 - tokio 异步 + reqwest(rustls) + rusqlite + rayon（种子扫描并行）
-- GUI：gpui 0.2（DirectX 渲染）；托盘：tray-icon 0.26 独立线程消息泵；exe 图标：embed-resource
+- GUI：gpui 0.2（DirectX 渲染）；托盘：tray-icon 0.26 独立线程消息泵；exe 图标与版本资源：embed-resource
 - GUI 覆盖 CLI 常用动作（立即辅种/同步 Cookie/死站检测/周报/演练模式），设置页四个 Tab；视觉保持 `theme.rs` 石墨系：无 emoji、单一雾蓝强调色、下划线 Tab、哑光滑块开关
 - 严禁引入 Python 依赖；与 Python 版行为对齐是硬约束（规格基线见 docs/PYTHON-INDEX.md，历史对照见 docs/AUDIT-2026-11-16.md）
 
@@ -34,8 +35,8 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 
 - `crates/sh-core`：bencode/hash/config/cache/redact/log_setup（文件日志+脱敏+裁剪）
 - `crates/sh-engine`：site_client/downloader/hdarea/jackett/cookiecloud/savept/feishu/seeder/scheduler/weekly_report
-- `crates/sh-app`：main（编排）/setup_wizard/settings/dashboard/text_input/theme/tray/single_instance/window_focus
-- `crates/sh-app/assets` + `build.rs`：应用图标源图、ICO、资源脚本
+- `crates/sh-app`：main（编排）/setup_wizard/settings/dashboard/text_input/theme/tray/tray_hint/single_instance/window_focus
+- `crates/sh-app/assets` + `build.rs`：应用图标源图、ICO、资源模板；`build.rs` 用 `Cargo.toml` 版本生成 `VERSIONINFO` 后嵌入
 - 命名与结构遵循：描述性命名、集中参数管理、精确类型、拒绝冗余（对齐用户 RTL 代码规范）
 - 文档入口：`docs/README.md`（当前权威与历史快照的边界）；根 `README.md` 面向用户
 
@@ -50,9 +51,9 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 
 ## 当前状态与下一步
 
-- 版本与门禁：最新 release 为 `v0.2.2`；当前 `main` 已包含运行历史提交 `3b3d24c` 并推送到 `origin/main`，该提交手动触发的 CI 三组任务全部通过。106 测试全绿，clippy 0 警告。
-- 已完成：三阶段引擎、CLI、首启向导、设置页、托盘、文件日志、周报、死站检测；2026-12-04 GUI 收口（日志自动跟随+可拖滚动条、猎犬 exe 图标、单实例、关闭到托盘、托盘菜单、悬停状态、单击/双击打开、暂停/恢复调度）；运行历史（`run_history` 最近 200 轮，仪表盘“最近”与“历史”页）。
+- 版本与门禁：最新 release 为 `v0.2.2`；当前 `main` 已包含运行历史提交 `3b3d24c` 和文档提交 `35b787d`，运行历史提交手动触发的 CI 三组任务全部通过。109 测试全绿，clippy 0 警告。
+- 已完成：三阶段引擎、CLI、首启向导、设置页、托盘、文件日志、周报、死站检测；2026-12-04 GUI 收口（日志自动跟随+可拖滚动条、猎犬 exe 图标、单实例、关闭到托盘、托盘菜单、悬停状态、单击/双击打开、暂停/恢复调度）；运行历史（`run_history` 最近 200 轮，仪表盘“最近”与“历史”页）；首次收进托盘提示（只提示一次，exe 版本资源同步）。
 - 最近实跑：2026-12-02 qB 5.3.0 真实配置扫描 42,608 / 匹配 524 / 成功 42 / 失败 33（其中 28 个 sbpt 账号停用），总耗时 30 分 49 秒；详见 `docs/REALRUN-2026-12-02.md`。
-- 移植遗留：无（qB 5.x 与 CookieCloud 均已真机验证）。后续功能按 `docs/ROADMAP-2026-12-04.md` 推进：首次收进托盘提示、日志面板操作、发布收尾。
-- 构建提示：release 需要 `GPUI_FXC_PATH` 指向 `fxc.exe`（本机 `D:\workspace\sdk-fxc\cpp\c\bin\10.0.26100.0\x64\fxc.exe`）；嵌入 exe 图标在 GNU 工具链下需要 `windres.exe`，MSVC 下需要 `rc.exe`。默认产物在项目 `target/`；D 盘空间紧张时用 `CARGO_TARGET_DIR=C:\cargo-target\reseedhound-rs`。
+- 移植遗留：无（qB 5.x 与 CookieCloud 均已真机验证）。后续功能按 `docs/ROADMAP-2026-12-04.md` 推进：日志面板操作、发布收尾。
+- 构建提示：release 需要 `GPUI_FXC_PATH` 指向 `fxc.exe`（本机 `D:\workspace\sdk-fxc\cpp\c\bin\10.0.26100.0\x64\fxc.exe`）；`assets/app.rc` 是模板，`build.rs` 用 `Cargo.toml` 版本生成版本资源；GNU 工具链需要 `windres.exe`，MSVC 下需要 `rc.exe`。默认产物在项目 `target/`；D 盘空间紧张时用 `CARGO_TARGET_DIR=C:\cargo-target\reseedhound-rs`。
 - git：远程 <https://github.com/schalkiii/reseedhound-rs>（Public），提交身份 `schalkiii@github.com`；v0.2.2 release 已发布（<https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.2>）。

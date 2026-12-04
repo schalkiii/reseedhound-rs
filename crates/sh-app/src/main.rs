@@ -21,6 +21,7 @@ mod single_instance;
 mod text_input;
 mod theme;
 mod tray;
+mod tray_hint;
 mod window_focus;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -350,6 +351,7 @@ fn main() {
                         true
                     } else {
                         window_focus::hide_main_window();
+                        tray_hint::show_after_hide_once();
                         false
                     }
                 });
