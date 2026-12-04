@@ -522,4 +522,208 @@ mod tests {
         assert_eq!(run.duration_secs, 3.5);
         assert_eq!(run.error.as_deref(), Some("站点超时"));
     }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "sh_sched_{name}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_config(dir: &std::path::Path, extra: &str) -> (Arc<Config>, String) {
+        let torrent_dir = dir.join("torrents");
+        std::fs::create_dir_all(&torrent_dir).unwrap();
+        let cfg_path = dir.join("config.yaml");
+        let sites_path = dir.join("sites.yaml");
+        let text = format!(
+            "global: {{mode: pieces_hash}}\n\
+             downloader: {{torrent_dir: \"{}\"}}\n\
+             db: {{path: \"{}\"}}\n\
+             log: {{level: ERROR, file: \"{}\"}}\n\
+             scheduler: {{enabled: false}}\n{extra}",
+            torrent_dir.to_string_lossy().replace('\\', "/"),
+            dir.join("data/cache.db")
+                .to_string_lossy()
+                .replace('\\', "/"),
+            dir.join("logs/reseed.log")
+                .to_string_lossy()
+                .replace('\\', "/")
+        );
+        std::fs::write(&cfg_path, text).unwrap();
+        std::fs::write(&sites_path, "sites: []\n").unwrap();
+        let config = Arc::new(
+            Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap(),
+        );
+        (config, cfg_path.to_string_lossy().into_owned())
+    }
+
+    #[tokio::test]
+    async fn manual_trigger_runs_cycle_reports_and_records() {
+        let dir = temp_dir("manual");
+        let (config, cfg_path) = write_config(&dir, "");
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let (trigger_tx, trigger_rx) = tokio::sync::mpsc::channel(1);
+        let (report_tx, mut report_rx) = tokio::sync::mpsc::unbounded_channel();
+        let starts = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let starts_for_cb = starts.clone();
+        let mut scheduler = ReseedScheduler::new(config, cfg_path, RunOptions::default(), stop_rx)
+            .with_trigger(trigger_rx)
+            .with_on_report(Arc::new(move |report: &CycleReport| {
+                let _ = report_tx.send(report.clone());
+            }))
+            .with_on_cycle_start(Arc::new(move |_cycle| {
+                starts_for_cb.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }));
+
+        let handle = tokio::spawn(async move { scheduler.run().await });
+        trigger_tx.send(()).await.unwrap();
+        let report = tokio::time::timeout(Duration::from_secs(5), report_rx.recv())
+            .await
+            .expect("manual cycle should report within 5s")
+            .expect("report channel should stay open");
+        assert_eq!(report.trigger, "manual");
+        assert!(report.error.is_some(), "没有下载器 host 时应上报启动失败");
+        assert_eq!(starts.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        stop_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("scheduler should stop")
+            .unwrap()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn startup_delay_can_be_interrupted_by_stop_signal() {
+        let dir = temp_dir("delay");
+        let torrent_dir = dir.join("torrents");
+        std::fs::create_dir_all(&torrent_dir).unwrap();
+        let cfg_path = dir.join("config.yaml");
+        let sites_path = dir.join("sites.yaml");
+        std::fs::write(
+            &cfg_path,
+            format!(
+                "global: {{mode: pieces_hash}}\n\
+                 downloader: {{torrent_dir: \"{}\"}}\n\
+                 db: {{path: \"{}\"}}\n\
+                 scheduler: {{enabled: true, startup_delay: 60, run_on_start: true}}\n",
+                torrent_dir.to_string_lossy().replace('\\', "/"),
+                dir.join("data/cache.db")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        std::fs::write(&sites_path, "sites: []\n").unwrap();
+        let config = Arc::new(
+            Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap(),
+        );
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let mut scheduler = ReseedScheduler::new(
+            config,
+            cfg_path.to_string_lossy().into_owned(),
+            RunOptions::default(),
+            stop_rx,
+        );
+        stop_tx.send(true).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(2), scheduler.run()).await;
+        assert!(result.is_ok(), "启动延迟应被退出信号打断");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sync_cookies_skips_disabled_and_missing_credentials() {
+        let dir = temp_dir("cookie");
+        let (config, cfg_path) = write_config(&dir, "");
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let scheduler =
+            ReseedScheduler::new(config.clone(), cfg_path, RunOptions::default(), stop_rx);
+        let same = scheduler.sync_cookies_if_enabled().await;
+        assert!(Arc::ptr_eq(&same, &config));
+
+        let no_uuid_dir = temp_dir("cookie_no_uuid");
+        let (no_uuid, no_uuid_path) = write_config(&no_uuid_dir, "cookiecloud: {enabled: true}\n");
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let scheduler = ReseedScheduler::new(
+            no_uuid.clone(),
+            no_uuid_path,
+            RunOptions::default(),
+            stop_rx,
+        );
+        let same = scheduler.sync_cookies_if_enabled().await;
+        assert!(Arc::ptr_eq(&same, &no_uuid));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&no_uuid_dir);
+    }
+
+    #[test]
+    fn effective_options_prefers_provider_and_falls_back() {
+        let dir = temp_dir("opts");
+        let (config, cfg_path) = write_config(&dir, "");
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let mut scheduler = ReseedScheduler::new(
+            config,
+            cfg_path,
+            RunOptions {
+                dry_run: false,
+                ..Default::default()
+            },
+            stop_rx,
+        );
+        scheduler = scheduler.with_options_provider(Arc::new(|| {
+            Some(RunOptions {
+                dry_run: true,
+                ..Default::default()
+            })
+        }));
+        assert!(scheduler.effective_options().dry_run);
+
+        scheduler.options_provider = Some(Arc::new(|| None));
+        assert!(!scheduler.effective_options().dry_run);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_reload_keeps_previous_config() {
+        let dir = temp_dir("bad_reload");
+        let (config, cfg_path) = write_config(&dir, "");
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let scheduler =
+            ReseedScheduler::new(config, cfg_path.clone(), RunOptions::default(), stop_rx);
+        std::fs::write(&cfg_path, "global: [\n").unwrap();
+        assert_eq!(scheduler.reload_config().operation_mode(), "pieces_hash");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_callback_and_trigger_take_work() {
+        let dir = temp_dir("callback");
+        let (config, cfg_path) = write_config(&dir, "");
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let (trigger_tx, trigger_rx) = tokio::sync::mpsc::channel(1);
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let seen_for_cb = seen.clone();
+        let mut scheduler = ReseedScheduler::new(config, cfg_path, RunOptions::default(), stop_rx)
+            .with_trigger(trigger_rx)
+            .with_on_report(Arc::new(move |report: &CycleReport| {
+                *seen_for_cb.lock().unwrap() = Some(report.cycle);
+            }));
+        scheduler.report_to(&CycleReport {
+            cycle: 7,
+            ..Default::default()
+        });
+        assert_eq!(*seen.lock().unwrap(), Some(7));
+        assert!(scheduler.take_trigger().is_some());
+        assert!(scheduler.take_trigger().is_none());
+        drop(trigger_tx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

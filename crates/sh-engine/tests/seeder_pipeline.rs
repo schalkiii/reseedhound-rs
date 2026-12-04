@@ -59,6 +59,10 @@ struct MockState {
     pieces_map: HashMap<String, i64>,
     /// 下载接口返回的种子字节
     download_body: Vec<u8>,
+    /// 成功 add 后 qB 里出现的目标 info_hash（用于验证自动开始）
+    add_hash: Option<String>,
+    /// add 成功后动态出现的种子；与初始 `qb_torrents` 分开，阶段 2 仍只看初始列表
+    added_torrents: Mutex<Vec<(String, String)>>,
     /// 收到的请求：(method, path, body)
     requests: Mutex<Vec<(String, String, String)>>,
 }
@@ -190,9 +194,11 @@ fn qb_handler(state: &MockState, method: &str, path: &str, body: &str) -> Respon
                 .split("hashes=")
                 .nth(1)
                 .map(|s| s.split('&').next().unwrap_or(s).to_ascii_lowercase());
+            let added = state.added_torrents.lock().unwrap();
             let list: Vec<String> = state
                 .qb_torrents
                 .iter()
+                .chain(added.iter())
                 .filter(|(h, _)| {
                     hash_filter
                         .as_deref()
@@ -210,6 +216,14 @@ fn qb_handler(state: &MockState, method: &str, path: &str, body: &str) -> Respon
         }
         ("POST", "/api/v2/torrents/add") => {
             let (status, body) = &state.add_response;
+            if (200..300).contains(status) {
+                if let Some(hash) = &state.add_hash {
+                    let mut added = state.added_torrents.lock().unwrap();
+                    if !added.iter().any(|(h, _)| h.eq_ignore_ascii_case(hash)) {
+                        added.push((hash.clone(), "Z:/Downloads".into()));
+                    }
+                }
+            }
             (*status, Vec::new(), body.clone().into_bytes())
         }
         ("POST", "/api/v2/torrents/resume") => (200, Vec::new(), Vec::new()),
@@ -217,7 +231,12 @@ fn qb_handler(state: &MockState, method: &str, path: &str, body: &str) -> Respon
     }
 }
 
-fn site_handler(state: &MockState, method: &str, path: &str, _body: &str) -> Response {
+fn site_handler(state: &MockState, method: &str, path: &str, body: &str) -> Response {
+    state
+        .requests
+        .lock()
+        .unwrap()
+        .push((method.to_string(), path.to_string(), body.to_string()));
     let plain = path.split('?').next().unwrap_or(path);
     match (method, plain) {
         ("POST", "/api/pieces-hash") => {
@@ -242,6 +261,7 @@ fn site_handler(state: &MockState, method: &str, path: &str, _body: &str) -> Res
 struct Harness {
     engine: ReseedEngine,
     state: Arc<MockState>,
+    site_state: Arc<MockState>,
     /// 必须放在最后一个字段：Harness 的自定义 Drop 先执行，字段按声明顺序析构，
     /// 只有引擎（含 SQLite 句柄）已释放，TempDir 的清理才能删掉文件。
     _dir: TempDir,
@@ -256,12 +276,37 @@ impl Drop for TempDir {
     }
 }
 
+#[derive(Clone)]
+struct HarnessOptions {
+    auto_start: bool,
+    mode: String,
+    site_cookie_and_interval: bool,
+}
+
+impl Default for HarnessOptions {
+    fn default() -> Self {
+        Self {
+            auto_start: false,
+            mode: "pieces_hash".into(),
+            site_cookie_and_interval: true,
+        }
+    }
+}
+
 async fn build_harness(qb_state: Arc<MockState>, site_state: Arc<MockState>) -> Harness {
+    build_harness_with(qb_state, site_state, HarnessOptions::default()).await
+}
+
+async fn build_harness_with(
+    qb_state: Arc<MockState>,
+    site_state: Arc<MockState>,
+    options: HarnessOptions,
+) -> Harness {
     // Windows 的 SystemTime 分辨率可能让两个并行测试拿到同一个纳秒值；只用
     // pid + 时间会撞目录，导致一个测试把另一个的配置/缓存删掉。进程内序号兜底。
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let qb_port = spawn_mock(qb_state.clone(), qb_handler).await;
-    let site_port = spawn_mock(site_state, site_handler).await;
+    let site_port = spawn_mock(site_state.clone(), site_handler).await;
 
     let dir = std::env::temp_dir().join(format!(
         "sh_pipeline_{}_{}_{}",
@@ -294,7 +339,7 @@ async fn build_harness(qb_state: Arc<MockState>, site_state: Arc<MockState>) -> 
   download_interval: 0.0
   retry_count: 0
   retry_delay: 0.0
-  mode: pieces_hash
+  mode: {mode}
 downloader:
   type: qbittorrent
   host: 127.0.0.1
@@ -303,7 +348,7 @@ downloader:
   password: mock
   torrent_dir: {torrent_dir}
   skip_hash_check: true
-  auto_start: false
+  auto_start: {auto_start}
   tag: SeedHound
 db:
   path: data/cache.db
@@ -313,8 +358,15 @@ log:
 scheduler:
   enabled: false
 "#,
+        mode = options.mode,
+        auto_start = options.auto_start,
         torrent_dir = torrent_dir.display()
     );
+    let site_extra = if options.site_cookie_and_interval {
+        "    cookie: mockcookie\n    download_interval: 0.05\n"
+    } else {
+        ""
+    };
     let sites = format!(
         r#"sites:
   - name: MockSite
@@ -322,7 +374,7 @@ scheduler:
     api_url: http://127.0.0.1:{site_port}/api/pieces-hash
     passkey: mockpasskey
     enabled: true
-"#
+{site_extra}"#
     );
     std::fs::write(dir.join("config.yaml"), cfg).unwrap();
     std::fs::write(dir.join("sites.yaml"), sites).unwrap();
@@ -337,6 +389,7 @@ scheduler:
     Harness {
         engine,
         state: qb_state,
+        site_state,
         _dir: TempDir(dir),
     }
 }
@@ -457,4 +510,335 @@ async fn pipeline_treats_409_as_already_in_downloader() {
     assert_eq!(stats.already_in_downloader, 1, "409 应记「已在下载器」");
     assert_eq!(stats.succeeded_count, 0);
     assert_eq!(stats.failed_count, 0, "409 是良性终态，不应计失败");
+}
+
+fn seed_pair() -> (Vec<u8>, String, String, Vec<u8>) {
+    let pieces: Vec<u8> = (0u8..20).collect();
+    let local = make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    );
+    let local_info = sh_core::parser::parse_bytes(&local, "movie.torrent", "")
+        .unwrap()
+        .info_hash;
+    let site = make_torrent(
+        "movie-site.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    );
+    let site_info = sh_core::parser::parse_bytes(&site, "movie-site.torrent", "")
+        .unwrap()
+        .info_hash;
+    (pieces, local_info, site_info, site)
+}
+
+#[tokio::test]
+async fn pipeline_auto_start_confirms_and_resumes_stopped_torrent() {
+    let (pieces, local_info, site_info, site_body) = seed_pair();
+    let pieces_hash = local_pieces_hash(&make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    ));
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        inner.add_hash = Some(site_info);
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(pieces_hash, 301);
+        inner.download_body = site_body;
+        Arc::new(inner)
+    };
+    let h = build_harness_with(
+        qb_state,
+        site_state,
+        HarnessOptions {
+            auto_start: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(stats.succeeded_count, 1);
+    let adds = h.state.requests_matching("POST", "/api/v2/torrents/add");
+    assert_eq!(adds.len(), 1);
+    let paused = adds[0]
+        .split("name=\"paused\"")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap()
+        .trim();
+    let stopped = adds[0]
+        .split("name=\"stopped\"")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap()
+        .trim();
+    assert_eq!(
+        (paused, stopped),
+        ("false", "false"),
+        "auto_start=true 应请求直接开始: {}",
+        adds[0]
+    );
+    assert_eq!(
+        h.state
+            .requests_matching("POST", "/api/v2/torrents/resume")
+            .len(),
+        1,
+        "qB 落库为暂停态时应补一次 resume"
+    );
+}
+
+#[tokio::test]
+async fn pipeline_dry_run_reports_matches_without_adding() {
+    let (pieces, local_info, _site_info, site_body) = seed_pair();
+    let pieces_hash = local_pieces_hash(&make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    ));
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(pieces_hash, 302);
+        inner.download_body = site_body;
+        Arc::new(inner)
+    };
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h
+        .engine
+        .run(&RunOptions {
+            dry_run: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(stats.matched_count, 1);
+    assert_eq!(stats.succeeded_count, 0);
+    assert_eq!(stats.failed_count, 0);
+    assert!(h
+        .state
+        .requests_matching("POST", "/api/v2/torrents/add")
+        .is_empty());
+    assert!(h
+        .site_state
+        .requests_matching("GET", "/download.php")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_counts_add_failure() {
+    let (pieces, local_info, _site_info, site_body) = seed_pair();
+    let pieces_hash = local_pieces_hash(&make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    ));
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        inner.add_response = (500, "add failed".into());
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(pieces_hash, 303);
+        inner.download_body = site_body;
+        Arc::new(inner)
+    };
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(stats.matched_count, 1);
+    assert_eq!(stats.succeeded_count, 0);
+    assert_eq!(stats.failed_count, 1, "添加失败必须计入失败");
+    assert_eq!(
+        h.state
+            .requests_matching("POST", "/api/v2/torrents/add")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn pipeline_counts_invalid_torrent_body() {
+    let (pieces, local_info, _site_info, _site_body) = seed_pair();
+    let pieces_hash = local_pieces_hash(&make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    ));
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(pieces_hash, 304);
+        inner.download_body = b"<html>account disabled</html>".to_vec();
+        Arc::new(inner)
+    };
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(stats.matched_count, 1);
+    assert_eq!(stats.succeeded_count, 0);
+    assert_eq!(stats.failed_count, 1, "非 torrent 响应应计入失败");
+    assert!(h
+        .state
+        .requests_matching("POST", "/api/v2/torrents/add")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_no_match_leaves_stats_empty() {
+    let (_pieces, local_info, _site_info, _site_body) = seed_pair();
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        Arc::new(inner)
+    };
+    let site_state = MockState::new();
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(stats.total_torrents, 1);
+    assert_eq!(stats.matched_count, 0);
+    assert_eq!(stats.succeeded_count, 0);
+    assert_eq!(stats.failed_count, 0);
+    assert!(h
+        .state
+        .requests_matching("POST", "/api/v2/torrents/add")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_skips_torrents_missing_from_downloader() {
+    let (pieces, _local_info, _site_info, site_body) = seed_pair();
+    let pieces_hash = local_pieces_hash(&make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    ));
+    let qb_state = MockState::new();
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(pieces_hash, 305);
+        inner.download_body = site_body;
+        Arc::new(inner)
+    };
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(stats.matched_count, 1);
+    assert_eq!(stats.succeeded_count, 0);
+    assert!(h
+        .state
+        .requests_matching("POST", "/api/v2/torrents/add")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_unknown_site_filter_returns_early() {
+    let (_pieces, local_info, _site_info, _site_body) = seed_pair();
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        Arc::new(inner)
+    };
+    let site_state = MockState::new();
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h
+        .engine
+        .run(&RunOptions {
+            site_name: Some("__none__".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(stats.total_torrents, 1);
+    assert_eq!(stats.matched_count, 0);
+    assert!(
+        h.site_state
+            .requests_matching("POST", "/api/pieces-hash")
+            .is_empty(),
+        "未知站点过滤不应发起站点查询"
+    );
+}
+
+#[tokio::test]
+async fn pipeline_cancel_before_add_still_returns_partial_stats() {
+    let (pieces, local_info, _site_info, site_body) = seed_pair();
+    let pieces_hash = local_pieces_hash(&make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    ));
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(pieces_hash, 306);
+        inner.download_body = site_body;
+        Arc::new(inner)
+    };
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let stats = h
+        .engine
+        .run(&RunOptions {
+            cancel: Some(cancel),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(stats.total_torrents, 1);
+    assert!(h
+        .state
+        .requests_matching("POST", "/api/v2/torrents/add")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_jackett_mode_without_jackett_falls_back() {
+    let qb_state = MockState::new();
+    let site_state = MockState::new();
+    let h = build_harness_with(
+        qb_state,
+        site_state,
+        HarnessOptions {
+            mode: "jackett".into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    assert_eq!(h.engine.mode(), "pieces_hash");
 }

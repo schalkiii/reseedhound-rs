@@ -861,4 +861,173 @@ mod tests {
             defaults::GLOBAL_DOWNLOAD_INTERVAL
         );
     }
+
+    use std::sync::Arc as TestArc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type MockHandler = Box<dyn Fn(&str) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync>;
+
+    async fn spawn_mock(handler: MockHandler) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handler = TestArc::new(handler);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 2048];
+                    let head_end = loop {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .to_string();
+                    let (status, headers, payload) = handler(&path);
+                    let reason = match status {
+                        200 => "OK",
+                        302 => "Found",
+                        403 => "Forbidden",
+                        429 => "Too Many Requests",
+                        500 => "Internal Server Error",
+                        _ => "Error",
+                    };
+                    let mut resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        payload.len()
+                    );
+                    for (k, v) in headers {
+                        resp.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    resp.push_str("\r\n");
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&payload).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+        port
+    }
+
+    fn client_with(timeout: f64, retry: u32, interval: f64) -> SiteClient {
+        SiteClient::new(
+            SiteClientConfig {
+                concurrency: 2,
+                api_timeout_secs: timeout,
+                download_timeout_secs: timeout,
+                retry_count: retry,
+                retry_delay_secs: 0.0,
+                download_interval_secs: interval,
+                host_intervals: HashMap::new(),
+                site_cookies: HashMap::new(),
+            },
+            Arc::new(DeadTorrentCache::new()),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn get_bytes_success_html_dead_and_short() {
+        let port = spawn_mock(Box::new(|path| match path {
+            "/ok" => (200, Vec::new(), b"012345678901234567890123456789".to_vec()),
+            "/html" => (
+                200,
+                Vec::new(),
+                "<html>对不起，您没有权限下载</html>".as_bytes().to_vec(),
+            ),
+            "/short" => (200, Vec::new(), b"x".to_vec()),
+            "/rate" => (
+                429,
+                Vec::new(),
+                "请求过于频繁，请 5 分钟后重试".as_bytes().to_vec(),
+            ),
+            _ => (404, Vec::new(), b"not found".to_vec()),
+        }))
+        .await;
+        let client = client_with(5.0, 0, 0.0);
+        let url = |p: &str| format!("http://127.0.0.1:{port}{p}");
+
+        let (data, reason) = client.get_bytes(&url("/ok"), "Mock", 1).await;
+        assert_eq!(reason, DownloadReason::Ok);
+        assert_eq!(data.unwrap().len(), 30);
+
+        let (data, reason) = client.get_bytes(&url("/html"), "Mock", 2).await;
+        assert!(data.is_none());
+        assert_eq!(
+            reason,
+            DownloadReason::HtmlReason("permission_denied".into())
+        );
+        assert!(client.dead_cache.is_dead("Mock", 2).await);
+        let (_, dead) = client.try_download(&url("/html"), "Mock", 2).await;
+        assert_eq!(dead, DownloadReason::DeadCached);
+
+        let (_, reason) = client.get_bytes(&url("/short"), "Mock", 3).await;
+        assert_eq!(reason, DownloadReason::TooShort);
+
+        let (_, reason) = client.get_bytes(&url("/rate"), "Mock", 4).await;
+        assert_eq!(reason, DownloadReason::RateLimit);
+    }
+
+    #[tokio::test]
+    async fn get_bytes_redirect_to_login_is_auth_redirect() {
+        let port = spawn_mock(Box::new(|path| match path {
+            "/download" => (302, vec![("Location".into(), "/login".into())], Vec::new()),
+            "/login" => (403, Vec::new(), b"login required".to_vec()),
+            _ => (404, Vec::new(), b"not found".to_vec()),
+        }))
+        .await;
+        let client = client_with(5.0, 0, 0.0);
+        let (data, reason) = client
+            .get_bytes(&format!("http://127.0.0.1:{port}/download"), "Mock", 9)
+            .await;
+        assert!(data.is_none());
+        assert_eq!(reason, DownloadReason::AuthRedirect);
+        assert!(client.dead_cache.is_dead("Mock", 9).await);
+    }
+
+    #[tokio::test]
+    async fn post_json_returns_none_after_all_attempts_fail() {
+        let port = spawn_mock(Box::new(|_path| {
+            (500, Vec::new(), b"server error".to_vec())
+        }))
+        .await;
+        let client = client_with(5.0, 2, 0.0);
+        let body = serde_json::json!({"pieces_hash": ["a"]});
+        let result = client
+            .post_json(
+                &format!("http://127.0.0.1:{port}/api"),
+                &body,
+                None,
+                2,
+                "Mock",
+            )
+            .await;
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn host_backoff_grows_after_rate_limit() {
+        let client = client_with(5.0, 0, 1.0);
+        client.bump_host_backoff("https://example.com/a", 5.0).await;
+        let throttle = client.host_throttle.lock().await;
+        let backoff = throttle.get("example.com").unwrap().backoff;
+        assert!(backoff >= 5.0, "backoff should grow: {backoff}");
+    }
 }

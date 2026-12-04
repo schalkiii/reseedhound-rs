@@ -269,4 +269,187 @@ mod tests {
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].torrent_id, 123);
     }
+
+    use crate::site_client::{DeadTorrentCache, SiteClientConfig};
+    use std::collections::HashMap;
+    use std::sync::Arc as TestArc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type MockHandler =
+        Box<dyn Fn(&str, &str) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync>;
+
+    async fn spawn_mock(handler: MockHandler) -> (u16, TestArc<Mutex<Vec<(String, String)>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = TestArc::new(Mutex::new(Vec::new()));
+        let handler = TestArc::new(handler);
+        let seen_for_server = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = handler.clone();
+                let seen = seen_for_server.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let head_end = loop {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let length = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = buf[head_end + 4..].to_vec();
+                    while body.len() < length {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&chunk[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&body).into_owned();
+                    let api_key = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(k, _)| k.eq_ignore_ascii_case("x-api-key"))
+                        .map(|(_, v)| v.trim().to_string())
+                        .unwrap_or_default();
+                    seen.lock().await.push((api_key.clone(), body.clone()));
+                    let (status, _headers, payload) = handler(&body, &api_key);
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&payload).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    fn client() -> SiteClient {
+        SiteClient::new(
+            SiteClientConfig {
+                concurrency: 2,
+                api_timeout_secs: 5.0,
+                download_timeout_secs: 5.0,
+                retry_count: 0,
+                retry_delay_secs: 0.0,
+                download_interval_secs: 0.0,
+                host_intervals: HashMap::new(),
+                site_cookies: HashMap::new(),
+            },
+            TestArc::new(DeadTorrentCache::new()),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn query_sends_api_key_and_parses_matches() {
+        let hash = "0123456789abcdef0123456789abcdef01234567";
+        let (port, seen) = spawn_mock(Box::new(move |body, _key| {
+            let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+            let hashes = parsed["hashes"].as_array().cloned().unwrap_or_default();
+            let items: Vec<String> = hashes
+                .iter()
+                .filter_map(|h| h.as_str())
+                .map(|h| {
+                    format!(r#"{{"id":77,"info_hash":"{h}","download_url":"http://x/dl?id=77"}}"#)
+                })
+                .collect();
+            (
+                200,
+                Vec::new(),
+                format!(
+                    r#"{{"success":true,"code":0,"data":{{"items":[{}]}}}}"#,
+                    items.join(",")
+                )
+                .into_bytes(),
+            )
+        }))
+        .await;
+        let matcher = HdareaMatcher::new(TestArc::new(client()), 0.0, 2, 1);
+        let matches = matcher
+            .query(
+                "HDArea",
+                &format!("http://127.0.0.1:{port}/api/v1/torrents/hashes"),
+                "",
+                "secret-key",
+                &[hash.to_string()],
+            )
+            .await;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].torrent_id, 77);
+        let seen = seen.lock().await;
+        assert_eq!(seen[0].0, "secret-key");
+        assert!(seen[0].1.contains(hash));
+    }
+
+    #[tokio::test]
+    async fn query_skips_without_key_or_hashes() {
+        let matcher = HdareaMatcher::new(TestArc::new(client()), 0.0, 2, 1);
+        assert!(matcher
+            .query("HDArea", "http://127.0.0.1:1/api", "", "key", &[])
+            .await
+            .is_empty());
+        assert!(matcher
+            .query("HDArea", "http://127.0.0.1:1/api", "", "", &["x".into()])
+            .await
+            .is_empty());
+        assert!(matcher
+            .query(
+                "HDArea",
+                "http://127.0.0.1:1/api",
+                "",
+                "key",
+                &["bad".into()]
+            )
+            .await
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn query_handles_failure_response_and_throttles_batches() {
+        let (port, seen) = spawn_mock(Box::new(|_body, _key| {
+            (200, Vec::new(), br#"{"success":false,"code":1}"#.to_vec())
+        }))
+        .await;
+        let matcher = HdareaMatcher::new(TestArc::new(client()), 0.05, 1, 1);
+        let hashes: Vec<String> = (0..201).map(|i| format!("{i:040x}")).collect();
+        let started = Instant::now();
+        let matches = matcher
+            .query(
+                "HDArea",
+                &format!("http://127.0.0.1:{port}/api"),
+                "",
+                "key",
+                &hashes,
+            )
+            .await;
+        assert!(matches.is_empty());
+        assert!(seen.lock().await.len() == 2, "201 个 hash 应分两批");
+        assert!(
+            started.elapsed() >= Duration::from_millis(40),
+            "第二批应受请求间隔节流"
+        );
+    }
 }

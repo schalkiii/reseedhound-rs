@@ -200,4 +200,23 @@ mod tests {
         assert!(HINT_TITLE.encode_utf16().count() < 64);
         assert!(HINT_TEXT.encode_utf16().count() < 256);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn wide_and_copy_wide_terminate_and_truncate() {
+        let encoded = super::wide("ReseedHound");
+        assert_eq!(encoded.last(), Some(&0));
+        assert_eq!(
+            String::from_utf16(&encoded[..encoded.len() - 1]).unwrap(),
+            "ReseedHound"
+        );
+
+        let mut target = [0u16; 5];
+        super::copy_wide(&mut target, "abcdefgh");
+        assert_eq!(
+            &target[..4],
+            &['a' as u16, 'b' as u16, 'c' as u16, 'd' as u16]
+        );
+        assert_eq!(target[4], 0, "必须保留结尾 NUL");
+    }
 }

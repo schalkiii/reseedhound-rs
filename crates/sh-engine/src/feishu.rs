@@ -266,4 +266,192 @@ mod tests {
         assert!(content.contains("辅种成功"));
         assert!(content.contains("**5**"));
     }
+
+    #[test]
+    fn card_icons_cover_warning_and_failure_states() {
+        let warning = ReseedStats {
+            matched_count: 2,
+            ..Default::default()
+        };
+        let warning_elements = build_card_elements(&warning);
+        assert!(warning_elements[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("⚠️"));
+
+        let failed = ReseedStats::default();
+        let failed_elements = build_card_elements(&failed);
+        assert!(failed_elements[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("❌"));
+    }
+
+    #[test]
+    fn card_shows_unmatched_and_dead_notes() {
+        let stats = ReseedStats {
+            matched_count: 1,
+            succeeded_count: 1,
+            site_details: [("Good".into(), 1), ("DeadSite".into(), 0)].into(),
+            failed_sites: vec!["DeadSite".into()],
+            dead_count: 2,
+            ..Default::default()
+        };
+        let elements = build_card_elements(&stats);
+        let text = elements
+            .iter()
+            .filter_map(|e| e["elements"][0]["content"].as_str())
+            .chain(elements.iter().filter_map(|e| e["content"].as_str()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("2 站点"), "footer site count: {text}");
+        assert!(text.contains("1 命中"), "footer active count: {text}");
+        assert!(text.contains("无匹配"), "dead note: {text}");
+        assert!(text.contains("DeadSite"), "dead site name: {text}");
+    }
+
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct Capture {
+        bodies: Mutex<Vec<String>>,
+        replies: Mutex<Vec<(u16, String)>>,
+    }
+
+    async fn spawn_capture(replies: Vec<(u16, String)>) -> (u16, Arc<Capture>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let capture = Arc::new(Capture {
+            bodies: Mutex::new(Vec::new()),
+            replies: Mutex::new(replies),
+        });
+        let state = capture.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let state = state.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let head_end = loop {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let length = head
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = buf[head_end + 4..].to_vec();
+                    while body.len() < length {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&chunk[..n]);
+                    }
+                    state
+                        .bodies
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&body).into_owned());
+                    let (status, payload) = {
+                        let mut replies = state.replies.lock().unwrap();
+                        if replies.is_empty() {
+                            (200, r#"{"code":0}"#.into())
+                        } else {
+                            replies.remove(0)
+                        }
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (port, capture)
+    }
+
+    #[test]
+    fn from_config_skips_empty_webhook() {
+        assert!(FeishuNotifier::from_config("", None).is_none());
+        assert!(FeishuNotifier::from_config("http://example.com/hook", Some("s")).is_some());
+    }
+
+    #[tokio::test]
+    async fn send_report_card_success_and_failure_responses() {
+        let (port, capture) = spawn_capture(vec![
+            (200, r#"{"code":0}"#.into()),
+            (200, r#"{"code":19001,"msg":"sign error"}"#.into()),
+            (200, r#"{"StatusCode":0}"#.into()),
+            (200, "not json".into()),
+        ])
+        .await;
+        let notifier = FeishuNotifier::new(&format!("http://127.0.0.1:{port}/hook"), None);
+        let stats = ReseedStats::default();
+        assert!(notifier.send_report_card(&stats).await);
+        assert!(!notifier.send_report_card(&stats).await);
+        assert!(notifier.send_report_card(&stats).await);
+        assert!(!notifier.send_report_card(&stats).await);
+        assert_eq!(capture.bodies.lock().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn send_with_secret_adds_timestamp_and_signature() {
+        let (port, capture) = spawn_capture(vec![(200, r#"{"code":0}"#.into())]).await;
+        let notifier =
+            FeishuNotifier::new(&format!("http://127.0.0.1:{port}/hook"), Some("mysecret"));
+        assert!(notifier.send_report_card(&ReseedStats::default()).await);
+        let bodies = capture.bodies.lock().unwrap();
+        let payload: Value = serde_json::from_str(&bodies[0]).unwrap();
+        assert!(payload["timestamp"].as_str().unwrap().len() >= 10);
+        assert!(payload["sign"].as_str().unwrap().len() > 20);
+    }
+
+    #[tokio::test]
+    async fn credential_alert_payload_and_empty_short_circuit() {
+        let notifier = FeishuNotifier::new("http://127.0.0.1:1/hook", None);
+        assert!(
+            !notifier
+                .send_credential_alert(&std::collections::HashMap::new())
+                .await
+        );
+
+        let (port, capture) = spawn_capture(vec![(200, r#"{"code":0}"#.into())]).await;
+        let notifier = FeishuNotifier::new(&format!("http://127.0.0.1:{port}/hook"), None);
+        let failures = [
+            ("ZSite".to_string(), "cookie_invalid".to_string()),
+            ("ASite".to_string(), "passkey_invalid".to_string()),
+        ]
+        .into();
+        assert!(notifier.send_credential_alert(&failures).await);
+        let bodies = capture.bodies.lock().unwrap();
+        let payload: Value = serde_json::from_str(&bodies[0]).unwrap();
+        assert_eq!(payload["card"]["header"]["template"], "red");
+        let content = payload["card"]["elements"][0]["content"].as_str().unwrap();
+        assert!(content.contains("ASite"));
+        assert!(
+            content.find("ASite").unwrap() < content.find("ZSite").unwrap(),
+            "站点行应排序: {content}"
+        );
+        assert!(content.contains("共 **2** 个站点"));
+    }
 }

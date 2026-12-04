@@ -906,4 +906,278 @@ mod tests {
         let result = Config::load("no/such/file.yaml", "no/such/sites.yaml");
         assert!(result.is_err());
     }
+
+    #[test]
+    fn invalid_yaml_is_error() {
+        let cfg_path = write_tmp("bad_cfg", "global: [\n");
+        let sites_path = write_tmp("bad_sites", "sites: []\n");
+        assert!(Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).is_err());
+    }
+
+    #[test]
+    fn full_config_getters_round_trip() {
+        let cfg_path = write_tmp(
+            "full",
+            "global:\n  concurrency: 8\n  batch_size: 50\n  api_timeout: 12.5\n  \
+             download_timeout: 9.5\n  download_interval: 1.5\n  retry_count: 4\n  \
+             retry_delay: 0.5\n  mode: jackett\n  download_limit_per_site: 12\n\
+             db: {path: data/custom.db}\n\
+             log: {level: DEBUG, file: logs/custom.log}\n\
+             scheduler: {enabled: true, interval_minutes: 2, startup_delay: 3, run_on_start: false}\n\
+             downloader:\n  type: qbittorrent\n  host: 10.0.0.2\n  port: 8081\n  \
+             username: bob\n  password: secret\n  torrent_dir: /downloads\n  \
+             skip_hash_check: false\n  auto_start: false\n  tag: Tag\n\
+             notify:\n  feishu: {webhook_url: \"https://hook\", secret: s}\n\
+             jackett: {enabled: true, url: \"http://j:9117\", api_key: k, concurrency: 3, \
+             search_interval: 2.5, timeout: 11, retry_count: 6, retry_delay: 4}\n\
+             cookiecloud: {enabled: false, enable: true, url: \"http://cc\", uuid: u, password: p}\n\
+             hdarea: {request_interval: 2.2, concurrency: 4}\n\
+             savept: {url: \"http://s\", timeout: 7}\n",
+        );
+        let sites_path = write_tmp("full_sites", "sites: []\n");
+        let mut cfg =
+            Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+
+        assert_eq!(cfg.concurrency(), 8);
+        assert_eq!(cfg.batch_size(), 50);
+        assert_eq!(cfg.api_timeout(), 12.5);
+        assert_eq!(cfg.download_timeout(), 9.5);
+        assert_eq!(cfg.download_interval(), 1.5);
+        assert_eq!(cfg.retry_count(), 4);
+        assert_eq!(cfg.retry_delay(), 0.5);
+        assert_eq!(cfg.operation_mode(), "jackett");
+        assert_eq!(cfg.download_limit_per_site(), 12);
+        assert!(cfg.scheduler_enabled());
+        assert_eq!(cfg.scheduler_interval_seconds(), 120.0);
+        assert_eq!(cfg.scheduler_startup_delay(), 3.0);
+        assert!(!cfg.scheduler_run_on_start());
+        assert_eq!(cfg.log_level(), "DEBUG");
+        assert!(cfg.log_file().ends_with("logs/custom.log"));
+        assert!(cfg.db_path().ends_with("data/custom.db"));
+
+        assert_eq!(cfg.feishu_webhook_url(), "https://hook");
+        assert_eq!(cfg.feishu_secret().as_deref(), Some("s"));
+        assert!(cfg.feishu_config().webhook_url.is_some());
+        assert!(cfg.jackett_enabled());
+        assert_eq!(cfg.jackett_url(), "http://j:9117");
+        assert_eq!(cfg.jackett_api_key(), "k");
+        assert_eq!(cfg.jackett_concurrency(), 3);
+        assert_eq!(cfg.jackett_search_interval(), 2.5);
+        assert_eq!(cfg.jackett_timeout(), 11.0);
+        assert_eq!(cfg.jackett_retry_count(), 6);
+        assert_eq!(cfg.jackett_retry_delay(), 4.0);
+
+        assert!(cfg.cookiecloud_enabled());
+        assert_eq!(cfg.cookiecloud_url(), "http://cc");
+        assert_eq!(cfg.cookiecloud_uuid().as_deref(), Some("u"));
+        assert_eq!(cfg.cookiecloud_password().as_deref(), Some("p"));
+        assert_eq!(cfg.hdarea_request_interval(), 2.2);
+        assert_eq!(cfg.hdarea_concurrency(), 4);
+        assert_eq!(cfg.savept_url(), "http://s");
+        assert_eq!(cfg.savept_timeout(), 7.0);
+
+        let conn = cfg.downloader_conn(DownloaderRole::Source).unwrap();
+        assert_eq!(conn.host, "10.0.0.2");
+        assert_eq!(conn.port, 8081);
+        assert_eq!(conn.username, "bob");
+        assert_eq!(conn.password, "secret");
+        assert_eq!(conn.base_url(), "http://10.0.0.2:8081");
+        assert_eq!(
+            cfg.downloader_value(DownloaderKey::TorrentDir, DownloaderRole::Source),
+            "/downloads"
+        );
+        assert_eq!(
+            cfg.downloader_value(DownloaderKey::Tag, DownloaderRole::Source),
+            "Tag"
+        );
+        assert!(!cfg.downloader_flag(DownloaderFlag::SkipHashCheck, DownloaderRole::Source));
+        assert!(!cfg.downloader_flag(DownloaderFlag::AutoStart, DownloaderRole::Source));
+
+        cfg.override_mode("pieces_hash");
+        assert_eq!(cfg.operation_mode(), "pieces_hash");
+    }
+
+    #[test]
+    fn empty_config_falls_back_to_every_default() {
+        let cfg_path = write_tmp("empty_cfg", "{}\n");
+        let sites_path = write_tmp("empty_sites", "sites: []\n");
+        let cfg = Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+
+        assert_eq!(cfg.concurrency(), defaults::GLOBAL_CONCURRENCY);
+        assert_eq!(cfg.batch_size(), defaults::GLOBAL_BATCH_SIZE);
+        assert_eq!(cfg.api_timeout(), defaults::GLOBAL_API_TIMEOUT);
+        assert_eq!(cfg.download_timeout(), defaults::GLOBAL_DOWNLOAD_TIMEOUT);
+        assert_eq!(cfg.download_interval(), defaults::GLOBAL_DOWNLOAD_INTERVAL);
+        assert_eq!(cfg.retry_count(), defaults::GLOBAL_RETRY_COUNT);
+        assert_eq!(cfg.retry_delay(), defaults::GLOBAL_RETRY_DELAY);
+        assert_eq!(cfg.operation_mode(), defaults::GLOBAL_MODE);
+        assert_eq!(
+            cfg.download_limit_per_site(),
+            defaults::GLOBAL_DOWNLOAD_LIMIT_PER_SITE
+        );
+        assert_eq!(cfg.scheduler_enabled(), defaults::SCHEDULER_ENABLED);
+        assert_eq!(
+            cfg.scheduler_interval_seconds(),
+            defaults::SCHEDULER_INTERVAL_MINUTES * 60.0
+        );
+        assert_eq!(
+            cfg.scheduler_startup_delay(),
+            defaults::SCHEDULER_STARTUP_DELAY
+        );
+        assert_eq!(
+            cfg.scheduler_run_on_start(),
+            defaults::SCHEDULER_RUN_ON_START
+        );
+        assert_eq!(cfg.log_level(), defaults::LOG_LEVEL);
+        assert!(cfg.log_file().ends_with(defaults::LOG_FILE));
+        assert!(cfg.db_path().ends_with(defaults::DB_PATH));
+
+        assert!(cfg.feishu_webhook_url().is_empty());
+        assert!(cfg.feishu_secret().is_none());
+        assert!(!cfg.jackett_enabled());
+        assert_eq!(cfg.jackett_url(), defaults::JACKETT_URL);
+        assert_eq!(cfg.jackett_api_key(), defaults::JACKETT_API_KEY);
+        assert_eq!(cfg.jackett_timeout(), defaults::JACKETT_TIMEOUT);
+        assert_eq!(cfg.jackett_concurrency(), defaults::JACKETT_CONCURRENCY);
+        assert_eq!(
+            cfg.jackett_search_interval(),
+            defaults::JACKETT_SEARCH_INTERVAL
+        );
+        assert_eq!(cfg.jackett_retry_count(), defaults::GLOBAL_RETRY_COUNT);
+        assert_eq!(cfg.jackett_retry_delay(), defaults::GLOBAL_RETRY_DELAY);
+
+        assert!(!cfg.cookiecloud_enabled());
+        assert_eq!(cfg.cookiecloud_url(), defaults::CC_URL);
+        assert!(cfg.cookiecloud_uuid().is_none());
+        assert!(cfg.cookiecloud_password().is_none());
+        assert_eq!(
+            cfg.hdarea_request_interval(),
+            defaults::HDAREA_REQUEST_INTERVAL
+        );
+        assert_eq!(cfg.hdarea_concurrency(), defaults::HDAREA_CONCURRENCY);
+        assert_eq!(cfg.savept_url(), defaults::SAVEPT_URL);
+        assert_eq!(cfg.savept_timeout(), defaults::SAVEPT_TIMEOUT);
+
+        assert!(!cfg.is_dual_downloader());
+        assert!(cfg.downloader_conn(DownloaderRole::Source).is_none());
+        assert_eq!(
+            cfg.downloader_value(DownloaderKey::TorrentDir, DownloaderRole::Source),
+            defaults::DL_TORRENT_DIR
+        );
+        assert_eq!(
+            cfg.downloader_value(DownloaderKey::Tag, DownloaderRole::Source),
+            defaults::DL_TAG
+        );
+        assert!(cfg.downloader_flag(DownloaderFlag::SkipHashCheck, DownloaderRole::Source));
+        assert!(cfg.downloader_flag(DownloaderFlag::AutoStart, DownloaderRole::Source));
+    }
+
+    #[test]
+    fn single_downloader_defaults_and_missing_host() {
+        let cfg_path = write_tmp("single_dl", "downloader: {host: 127.0.0.1}\n");
+        let sites_path = write_tmp("single_dl_sites", "sites: []\n");
+        let cfg = Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        let conn = cfg.downloader_conn(DownloaderRole::Destination).unwrap();
+        assert_eq!(conn.dl_type, defaults::DL_TYPE);
+        assert_eq!(conn.port, defaults::DL_PORT);
+        assert_eq!(conn.username, defaults::DL_USERNAME);
+        assert_eq!(conn.password, "");
+
+        let no_host = write_tmp("no_host", "downloader: {port: 1234}\n");
+        let cfg = Config::load(no_host.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert!(cfg.downloader_conn(DownloaderRole::Source).is_none());
+    }
+
+    #[test]
+    fn jackett_and_cookiecloud_presence_rules() {
+        let sites_path = write_tmp("rules_sites", "sites: []\n");
+
+        let no_key = write_tmp("jackett_no_key", "jackett: {enabled: true}\n");
+        let cfg = Config::load(no_key.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert!(!cfg.jackett_enabled());
+
+        let with_key = write_tmp("jackett_key", "jackett: {enabled: true, api_key: k}\n");
+        let cfg = Config::load(with_key.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert!(cfg.jackett_enabled());
+
+        let legacy_off = write_tmp(
+            "cc_legacy_off",
+            "cookiecloud: {enable: false, enabled: true}\n",
+        );
+        let cfg = Config::load(legacy_off.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert!(!cfg.cookiecloud_enabled());
+
+        let legacy_on = write_tmp(
+            "cc_legacy_on",
+            "cookiecloud: {enable: true, enabled: false}\n",
+        );
+        let cfg = Config::load(legacy_on.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert!(cfg.cookiecloud_enabled());
+
+        let only_enabled = write_tmp("cc_enabled", "cookiecloud: {enabled: true}\n");
+        let cfg =
+            Config::load(only_enabled.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert!(cfg.cookiecloud_enabled());
+    }
+
+    #[test]
+    fn relative_paths_anchor_to_config_directory() {
+        let cfg_path = write_tmp("paths", "db: {path: data/x.db}\nlog: {file: logs/x.log}\n");
+        let sites_path = write_tmp("paths_sites", "sites: []\n");
+        let cfg = Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        let base = cfg_path.parent().unwrap();
+        assert_eq!(PathBuf::from(cfg.db_path()), base.join("data/x.db"));
+        assert_eq!(PathBuf::from(cfg.log_file()), base.join("logs/x.log"));
+
+        let abs_db = std::env::temp_dir().join("sh_cfg_abs.db");
+        let abs_log = std::env::temp_dir().join("sh_cfg_abs.log");
+        let absolute_yaml = format!(
+            "db: {{path: \"{}\"}}\nlog: {{file: \"{}\"}}\n",
+            abs_db.to_string_lossy().replace('\\', "/"),
+            abs_log.to_string_lossy().replace('\\', "/")
+        );
+        let absolute = write_tmp("paths_abs", &absolute_yaml);
+        let cfg = Config::load(absolute.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert_eq!(PathBuf::from(cfg.db_path()), abs_db);
+        assert_eq!(PathBuf::from(cfg.log_file()), abs_log);
+    }
+
+    #[test]
+    fn reload_sites_picks_up_cookie_and_toggle_changes() {
+        let cfg_path = write_tmp("reload_cfg", "{}\n");
+        let sites_path = write_tmp(
+            "reload_sites",
+            "sites:\n  - {name: a, url: https://a, passkey: p, cookie: old}\n",
+        );
+        let mut cfg =
+            Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert_eq!(cfg.sites.len(), 1);
+        assert_eq!(cfg.sites[0].effective_cookie(), Some("old"));
+
+        std::fs::write(
+            &sites_path,
+            "sites:\n  - {name: a, url: https://a, passkey: p, cookies: new}\n  \
+             - {name: b, url: https://b, passkey: p, enabled: false}\n",
+        )
+        .unwrap();
+        cfg.reload_sites().unwrap();
+        assert_eq!(cfg.sites.len(), 1);
+        assert_eq!(cfg.sites[0].effective_cookie(), Some("new"));
+    }
+
+    #[test]
+    fn nested_unknown_fields_do_not_block_loading() {
+        let cfg_path = write_tmp(
+            "nested_unknown",
+            "notify:\n  feishu: {webhook_url: u, typo_field: x}\n\
+             downloader:\n  host: h\n  source: {host: s, bad_field: y}\n",
+        );
+        let sites_path = write_tmp(
+            "nested_unknown_sites",
+            "sites:\n  - {name: a, url: https://a, passkey: p, typo: x}\n",
+        );
+        let cfg = Config::load(cfg_path.to_str().unwrap(), sites_path.to_str().unwrap()).unwrap();
+        assert_eq!(cfg.sites.len(), 1);
+        assert_eq!(cfg.feishu_webhook_url(), "u");
+    }
 }

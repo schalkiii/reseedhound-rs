@@ -517,4 +517,345 @@ mod tests {
         assert!(fields.contains(&("paused", "true")));
         assert!(fields.contains(&("stopped", "true")));
     }
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type MockHandler =
+        Arc<dyn Fn(usize, &str, &str) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync>;
+
+    async fn spawn_mock(handler: MockHandler) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let seq = Arc::new(AtomicUsize::new(0));
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = handler.clone();
+                let seq = seq.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let head_end = loop {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let mut lines = head.lines();
+                    let request_line = lines.next().unwrap_or_default();
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_string();
+                    let path = parts.next().unwrap_or_default().to_string();
+                    let length = lines
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    let mut body = buf[head_end + 4..].to_vec();
+                    while body.len() < length {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&chunk[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&body).into_owned();
+                    let count = seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    let (status, headers, payload) = handler(count, &method, &path);
+                    let reason = match status {
+                        200 => "OK",
+                        204 => "No Content",
+                        401 => "Unauthorized",
+                        403 => "Forbidden",
+                        409 => "Conflict",
+                        _ => "Error",
+                    };
+                    let mut resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        payload.len()
+                    );
+                    for (k, v) in headers {
+                        resp.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    resp.push_str("\r\n");
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&payload).await;
+                    let _ = stream.flush().await;
+                    let _ = body;
+                });
+            }
+        });
+        port
+    }
+
+    fn qb_conn(port: u16) -> DownloaderConn {
+        DownloaderConn {
+            kind: DownloaderKind::Qbittorrent,
+            host: "127.0.0.1".into(),
+            port,
+            username: "admin".into(),
+            password: "pw".into(),
+        }
+    }
+
+    fn tr_conn(port: u16) -> DownloaderConn {
+        DownloaderConn {
+            kind: DownloaderKind::Transmission,
+            host: "127.0.0.1".into(),
+            port,
+            username: "admin".into(),
+            password: "pw".into(),
+        }
+    }
+
+    fn login_ok() -> (u16, Vec<(String, String)>, Vec<u8>) {
+        (
+            204,
+            vec![(
+                "Set-Cookie".into(),
+                "QBT_SID_8080=abc123; HttpOnly; path=/".into(),
+            )],
+            Vec::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn qb_login_stores_cookie_and_rejects_bad_responses() {
+        let port = spawn_mock(Arc::new(|_seq, _method, path| {
+            if path.starts_with("/api/v2/auth/login") {
+                login_ok()
+            } else {
+                (404, Vec::new(), Vec::new())
+            }
+        }))
+        .await;
+        let client = DownloaderClient::new(qb_conn(port));
+        client.qb_login().await.unwrap();
+        let (name, value) = client.qb_auth().unwrap();
+        assert_eq!(name, reqwest::header::COOKIE);
+        assert_eq!(value.to_str().unwrap(), "QBT_SID_8080=abc123");
+
+        let port = spawn_mock(Arc::new(|_seq, _method, _path| {
+            (403, Vec::new(), Vec::new())
+        }))
+        .await;
+        assert!(DownloaderClient::new(qb_conn(port))
+            .qb_login()
+            .await
+            .is_err());
+
+        let port = spawn_mock(Arc::new(|_seq, _method, _path| {
+            (204, Vec::new(), Vec::new())
+        }))
+        .await;
+        assert!(DownloaderClient::new(qb_conn(port))
+            .qb_login()
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn qb_get_all_hashes_relogs_after_401() {
+        let port = spawn_mock(Arc::new(|seq, _method, path| {
+            if path.starts_with("/api/v2/auth/login") {
+                login_ok()
+            } else if path.starts_with("/api/v2/torrents/info") && seq == 2 {
+                (401, Vec::new(), Vec::new())
+            } else if path.starts_with("/api/v2/torrents/info") {
+                (
+                    200,
+                    Vec::new(),
+                    br#"[{"hash":"ABCDEF"},{"hash":"abcdef"},{"nohash":1}]"#.to_vec(),
+                )
+            } else {
+                (404, Vec::new(), Vec::new())
+            }
+        }))
+        .await;
+        let client = DownloaderClient::new(qb_conn(port));
+        let hashes = client.qb_get_all_info_hashes().await.unwrap();
+        assert_eq!(hashes.len(), 1);
+        assert!(hashes.contains("abcdef"));
+    }
+
+    #[tokio::test]
+    async fn qb_torrent_info_and_resume_paths() {
+        let port = spawn_mock(Arc::new(|seq, method, path| {
+            if path.starts_with("/api/v2/auth/login") {
+                login_ok()
+            } else if path.starts_with("/api/v2/torrents/info") && seq == 3 {
+                (401, Vec::new(), Vec::new())
+            } else if path.starts_with("/api/v2/torrents/info") {
+                (
+                    200,
+                    Vec::new(),
+                    br#"[{"save_path":"Z:/dl","state":"pausedUP"}]"#.to_vec(),
+                )
+            } else if path.starts_with("/api/v2/torrents/resume") && method == "POST" {
+                (200, Vec::new(), Vec::new())
+            } else {
+                (404, Vec::new(), Vec::new())
+            }
+        }))
+        .await;
+        let client = DownloaderClient::new(qb_conn(port));
+        let info = client.qb_torrent_info("abc").await.unwrap();
+        assert_eq!(info.0, "Z:/dl");
+        assert_eq!(info.1, "pausedUP");
+        assert!(client.qb_resume("abc").await);
+
+        let empty_port = spawn_mock(Arc::new(|_seq, _method, path| {
+            if path.starts_with("/api/v2/auth/login") {
+                login_ok()
+            } else {
+                (200, Vec::new(), b"[]".to_vec())
+            }
+        }))
+        .await;
+        assert!(DownloaderClient::new(qb_conn(empty_port))
+            .qb_torrent_info("abc")
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn qb_add_handles_retry_duplicate_and_failure_body() {
+        let port = spawn_mock(Arc::new(|seq, method, path| {
+            if path.starts_with("/api/v2/auth/login") {
+                login_ok()
+            } else if path.starts_with("/api/v2/torrents/add") && seq == 2 {
+                (401, Vec::new(), Vec::new())
+            } else if path.starts_with("/api/v2/torrents/add") {
+                (
+                    200,
+                    Vec::new(),
+                    br#"{"success_count":1,"failure_count":0,"pending_count":0}"#.to_vec(),
+                )
+            } else {
+                let _ = method;
+                (404, Vec::new(), Vec::new())
+            }
+        }))
+        .await;
+        let client = DownloaderClient::new(qb_conn(port));
+        assert_eq!(
+            client
+                .add_torrent_bytes(b"torrent", true, true, Some("tag"), Some("Z:/dl"))
+                .await,
+            AddOutcome::Success
+        );
+
+        let port = spawn_mock(Arc::new(|_seq, _method, path| {
+            if path.starts_with("/api/v2/auth/login") {
+                login_ok()
+            } else if path.starts_with("/api/v2/torrents/add") {
+                (409, Vec::new(), Vec::new())
+            } else {
+                (404, Vec::new(), Vec::new())
+            }
+        }))
+        .await;
+        assert_eq!(
+            DownloaderClient::new(qb_conn(port))
+                .add_torrent_bytes(b"torrent", false, false, None, None)
+                .await,
+            AddOutcome::Duplicate
+        );
+
+        let port = spawn_mock(Arc::new(|_seq, _method, path| {
+            if path.starts_with("/api/v2/auth/login") {
+                login_ok()
+            } else if path.starts_with("/api/v2/torrents/add") {
+                (
+                    200,
+                    Vec::new(),
+                    br#"{"success_count":0,"failure_count":1,"pending_count":0}"#.to_vec(),
+                )
+            } else {
+                (404, Vec::new(), Vec::new())
+            }
+        }))
+        .await;
+        assert_eq!(
+            DownloaderClient::new(qb_conn(port))
+                .add_torrent_bytes(b"torrent", true, false, Some(""), Some(""))
+                .await,
+            AddOutcome::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn transmission_session_ping_and_add_outcomes() {
+        let result_json = |result: &'static str| {
+            format!(r#"{{"result":"{result}","arguments":{{}}}}"#).into_bytes()
+        };
+        let port = spawn_mock(Arc::new(move |seq, _method, path| {
+            if !path.starts_with("/transmission/rpc") {
+                return (404, Vec::new(), Vec::new());
+            }
+            if seq <= 2 {
+                (
+                    409,
+                    vec![("X-Transmission-Session-Id".into(), "sid123".into())],
+                    Vec::new(),
+                )
+            } else {
+                (200, Vec::new(), result_json("success"))
+            }
+        }))
+        .await;
+        let client = DownloaderClient::new(tr_conn(port));
+        assert!(client.tr_ping().await);
+        assert_eq!(
+            client
+                .add_torrent_bytes(b"torrent", true, true, None, None)
+                .await,
+            AddOutcome::Success
+        );
+
+        let port = spawn_mock(Arc::new(move |seq, _method, _path| {
+            if seq <= 1 {
+                (
+                    409,
+                    vec![("X-Transmission-Session-Id".into(), "sid".into())],
+                    Vec::new(),
+                )
+            } else {
+                (200, Vec::new(), result_json("torrent-duplicate"))
+            }
+        }))
+        .await;
+        assert_eq!(
+            DownloaderClient::new(tr_conn(port))
+                .add_torrent_bytes(b"torrent", true, true, None, None)
+                .await,
+            AddOutcome::Duplicate
+        );
+
+        let port = spawn_mock(Arc::new(|_seq, _method, _path| {
+            (500, Vec::new(), Vec::new())
+        }))
+        .await;
+        assert!(!DownloaderClient::new(tr_conn(port)).tr_ping().await);
+        assert_eq!(
+            DownloaderClient::new(tr_conn(port))
+                .add_torrent_bytes(b"torrent", true, true, None, None)
+                .await,
+            AddOutcome::Failed
+        );
+    }
 }

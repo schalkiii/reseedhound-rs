@@ -681,5 +681,314 @@ mod tests {
         let h = parse_pieces_hash(&t).unwrap();
         // SHA1(0x07 * 20) —— 由 hash 模块 golden 保证正确性
         assert_eq!(h.len(), 40);
+        assert!(parse_pieces_hash(b"not a torrent").is_none());
+        assert!(parse_pieces_hash(b"d4:infoi1ee").is_none());
+    }
+
+    #[test]
+    fn size_filter_scales_for_mb_and_byte_ranges() {
+        let mk = |size: i64| JackettResult {
+            title: "t".into(),
+            size,
+            seeders: 0,
+            peers: 0,
+            download_url: "u".into(),
+            info_hash: String::new(),
+            indexer_id: String::new(),
+            indexer_name: String::new(),
+            publish_date: String::new(),
+        };
+        let target = 1_500_000i64;
+        let mb = filter_by_size(
+            vec![mk(target), mk(target + 9_000), mk(target + 11_000)],
+            target,
+        );
+        assert_eq!(mb.len(), 2, "MB 级容差 ±10KB");
+        let target = 500i64;
+        let bytes = filter_by_size(vec![mk(target), mk(target + 1), mk(target + 2)], target);
+        assert_eq!(bytes.len(), 2, "字节级容差 ±1");
+    }
+
+    #[test]
+    fn search_terms_truncates_long_names_on_word_boundary() {
+        let long = format!("{} 2024 1080p", "VeryLongTitle".repeat(12));
+        let term = extract_search_terms(&long);
+        assert!(term.len() <= 120, "term should be capped: {}", term.len());
+        assert!(!term.ends_with(' '));
+        assert!(!term.is_empty());
+    }
+
+    use crate::site_client::SiteClientConfig;
+    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type MockHandler = Arc<dyn Fn(usize, &str) -> (u16, Vec<u8>) + Send + Sync>;
+
+    fn port_holder() -> Arc<AtomicU16> {
+        Arc::new(AtomicU16::new(0))
+    }
+
+    async fn spawn_mock(handler: MockHandler) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut seq = 0usize;
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                seq += 1;
+                let handler = handler.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 2048];
+                    loop {
+                        let Ok(n) = stream.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf);
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .to_string();
+                    let (status, body) = handler(seq, &path);
+                    if status == 0 {
+                        return;
+                    }
+                    let reason = match status {
+                        200 => "OK",
+                        404 => "Not Found",
+                        500 => "Internal Server Error",
+                        _ => "Error",
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+        port
+    }
+
+    fn torrent_with_pieces(pieces: &[u8]) -> Vec<u8> {
+        let mut t = Vec::new();
+        t.extend_from_slice(b"d4:infod6:lengthi1e4:name1:x6:pieces");
+        t.extend_from_slice(format!("{}:", pieces.len()).as_bytes());
+        t.extend_from_slice(pieces);
+        t.extend_from_slice(b"ee");
+        t
+    }
+
+    fn xml_with_link(link: &str, size: i64) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><item>
+<title>Movie.2024.1080p</title><size>{size}</size><link>{link}</link>
+<guid>0123456789abcdef0123456789abcdef01234567</guid>
+<jackettindexer id="mock">MockIndexer</jackettindexer>
+</item></channel></rss>"#
+        )
+    }
+
+    fn site_client() -> SiteClient {
+        SiteClient::new(
+            SiteClientConfig {
+                concurrency: 2,
+                api_timeout_secs: 5.0,
+                download_timeout_secs: 5.0,
+                retry_count: 0,
+                retry_delay_secs: 0.0,
+                download_interval_secs: 0.0,
+                host_intervals: HashMap::new(),
+                site_cookies: HashMap::new(),
+            },
+            Arc::new(crate::site_client::DeadTorrentCache::new()),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn search_parses_success_and_throttles_second_call() {
+        let port = spawn_mock(Arc::new(|_seq, _path| {
+            (
+                200,
+                xml_with_link("http://127.0.0.1/dl.torrent", 1000).into_bytes(),
+            )
+        }))
+        .await;
+        let client = JackettClient::new(&format!("http://127.0.0.1:{port}"), "key", 0.05, 0, 0.0);
+        let first = client.search("Movie 2024").await;
+        let second = client.search("Movie 2024").await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].indexer_name, "MockIndexer");
+    }
+
+    #[tokio::test]
+    async fn search_retries_connection_error_then_succeeds() {
+        let port = spawn_mock(Arc::new(|seq, _path| {
+            if seq == 1 {
+                (0, Vec::new())
+            } else {
+                (
+                    200,
+                    xml_with_link("http://127.0.0.1/dl.torrent", 1000).into_bytes(),
+                )
+            }
+        }))
+        .await;
+        let client = JackettClient::new(&format!("http://127.0.0.1:{port}"), "key", 0.0, 1, 0.0);
+        let results = client.search("Movie 2024").await;
+        assert_eq!(results.len(), 1, "第二次连接应重试成功");
+    }
+
+    #[tokio::test]
+    async fn search_stops_on_http_error_without_retry() {
+        let port = spawn_mock(Arc::new(|_seq, _path| (404, b"missing".to_vec()))).await;
+        let client = JackettClient::new(&format!("http://127.0.0.1:{port}"), "key", 0.0, 3, 0.0);
+        assert!(client.search("Movie 2024").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_and_download_matches_and_counts() {
+        let pieces = [3u8; 20];
+        let target = parse_pieces_hash(&torrent_with_pieces(&pieces)).unwrap();
+        let body = torrent_with_pieces(&pieces);
+        let port_cell = port_holder();
+        let cell = port_cell.clone();
+        let port = spawn_mock(Arc::new(move |_seq, path| {
+            if path.starts_with("/api/v2.0") {
+                (
+                    200,
+                    xml_with_link(
+                        &format!(
+                            "http://127.0.0.1:{}/dl.torrent",
+                            cell.load(Ordering::Relaxed)
+                        ),
+                        1000,
+                    )
+                    .into_bytes(),
+                )
+            } else {
+                (200, body.clone())
+            }
+        }))
+        .await;
+        port_cell.store(port, Ordering::Relaxed);
+        let client = JackettClient::new(&format!("http://127.0.0.1:{port}"), "key", 0.0, 0, 0.0);
+        let http = site_client();
+        let found = client
+            .search_and_download("Movie.2024.1080p", 1000, &target, &http)
+            .await;
+        assert!(found.is_some());
+        let stats = client.stats.lock().await;
+        assert_eq!(stats.searched_count, 1);
+        assert_eq!(stats.downloaded_count, 1);
+        assert_eq!(stats.failed_count, 0);
+        assert_eq!(stats.indexer_hits.get("MockIndexer"), Some(&1));
+    }
+
+    #[tokio::test]
+    async fn search_and_download_rejects_size_and_hash_mismatch() {
+        let port_cell = port_holder();
+        let cell = port_cell.clone();
+        let port = spawn_mock(Arc::new(move |_seq, path| {
+            if path.starts_with("/api/v2.0") {
+                (
+                    200,
+                    xml_with_link(
+                        &format!(
+                            "http://127.0.0.1:{}/dl.torrent",
+                            cell.load(Ordering::Relaxed)
+                        ),
+                        9000,
+                    )
+                    .into_bytes(),
+                )
+            } else {
+                (200, torrent_with_pieces(&[4u8; 20]))
+            }
+        }))
+        .await;
+        port_cell.store(port, Ordering::Relaxed);
+        let client = JackettClient::new(&format!("http://127.0.0.1:{port}"), "key", 0.0, 0, 0.0);
+        let http = site_client();
+        let target = parse_pieces_hash(&torrent_with_pieces(&[3u8; 20])).unwrap();
+        assert!(client
+            .search_and_download("Movie.2024.1080p", 1000, &target, &http)
+            .await
+            .is_none());
+        assert_eq!(client.stats.lock().await.matched_count, 0);
+
+        let port_cell = port_holder();
+        let cell = port_cell.clone();
+        let port = spawn_mock(Arc::new(move |_seq, path| {
+            if path.starts_with("/api/v2.0") {
+                (
+                    200,
+                    xml_with_link(
+                        &format!(
+                            "http://127.0.0.1:{}/dl.torrent",
+                            cell.load(Ordering::Relaxed)
+                        ),
+                        1000,
+                    )
+                    .into_bytes(),
+                )
+            } else {
+                (200, torrent_with_pieces(&[4u8; 20]))
+            }
+        }))
+        .await;
+        port_cell.store(port, Ordering::Relaxed);
+        let client = JackettClient::new(&format!("http://127.0.0.1:{port}"), "key", 0.0, 0, 0.0);
+        assert!(client
+            .search_and_download("Movie.2024.1080p", 1000, &target, &http)
+            .await
+            .is_none());
+        assert_eq!(client.stats.lock().await.failed_count, 1);
+    }
+
+    #[tokio::test]
+    async fn search_and_download_skips_empty_link_and_empty_inputs() {
+        let port = spawn_mock(Arc::new(|_seq, _path| {
+            (200, xml_with_link("", 1000).into_bytes())
+        }))
+        .await;
+        let client = JackettClient::new(&format!("http://127.0.0.1:{port}"), "key", 0.0, 0, 0.0);
+        let http = site_client();
+        assert!(client
+            .search_and_download("Movie.2024.1080p", 1000, "target", &http)
+            .await
+            .is_none());
+        assert!(client
+            .search_and_download("", 1000, "target", &http)
+            .await
+            .is_none());
+        assert!(client
+            .search_and_download("Movie", 1000, "", &http)
+            .await
+            .is_none());
+        assert_eq!(
+            client.stats.lock().await.matched_count,
+            1,
+            "空 link 仍算尺寸匹配"
+        );
     }
 }
