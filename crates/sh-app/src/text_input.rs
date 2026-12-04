@@ -106,6 +106,14 @@ impl TextInput {
         self.content.to_string()
     }
 
+    /// 覆盖当前内容，并把光标移到末尾（清空过滤框、表单回填用）。
+    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.content = value.to_string().into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), cx);

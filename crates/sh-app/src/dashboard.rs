@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use gpui::*;
 use sh_core::cache::RunRecord;
 
+use crate::log_panel::{self, LogPanelState};
+use crate::text_input::TextInput;
 use crate::theme;
 use crate::tray::TrayCommand;
 
@@ -108,6 +110,10 @@ pub struct Dashboard {
     pub log_scroll: ScrollHandle,
     /// 上次渲染的日志序号（变化时触达底部）
     pub last_log_seq: u64,
+    /// 日志面板显示选项（暂停跟随 / 过滤 / 清空点）
+    pub log_panel: LogPanelState,
+    /// 日志过滤输入框
+    pub log_filter_input: Entity<TextInput>,
 }
 
 /// 日志滚动条拖拽载荷：记录轨道/滑块几何，拖动时换算为滚动偏移。
@@ -191,6 +197,59 @@ impl Dashboard {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             s.push_log("[终止] 已请求终止本轮，将在批次边界收尾…".into());
         }
+        cx.notify();
+    }
+
+    /// 暂停/恢复日志自动跟随；恢复时立即追到最新一行。
+    fn toggle_log_follow(&mut self, cx: &mut Context<Self>) {
+        let paused = self.log_panel.toggle_paused();
+        if !paused {
+            if let Ok(s) = self.state.lock() {
+                self.last_log_seq = s.log_seq;
+            }
+            self.log_scroll.scroll_to_bottom();
+        }
+        cx.notify();
+    }
+
+    /// 清空当前显示：只记录清空点，不删日志文件、不动环形缓冲。
+    fn clear_log_view(&mut self, cx: &mut Context<Self>) {
+        if let Ok(s) = self.state.lock() {
+            self.log_panel.clear(s.log_seq);
+        }
+        cx.notify();
+    }
+
+    /// 导出当前显示（过滤 + 清空后的行）到 `logs/gui-log-时间戳.txt`。
+    fn export_log_view(&mut self, cx: &mut Context<Self>) {
+        let (lines, log_seq) = match self.state.lock() {
+            Ok(s) => (s.log_lines.clone(), s.log_seq),
+            Err(_) => return,
+        };
+        let visible = log_panel::visible_lines(
+            &lines,
+            log_seq,
+            self.log_panel.cleared_after_seq,
+            &self.log_panel.filter,
+        );
+        let path = log_panel::export_path(chrono::Local::now());
+        let message = match log_panel::export_lines(&path, &visible) {
+            Ok((count, actual_path)) => format!(
+                "[日志] 已导出 {count} 行到 {}",
+                actual_path.to_string_lossy().replace('\\', "/")
+            ),
+            Err(error) => format!("[日志] 导出失败：{error}"),
+        };
+        if let Ok(mut s) = self.state.lock() {
+            s.push_log(message);
+        }
+        cx.notify();
+    }
+
+    /// 清空过滤框（按钮用；输入框本身仍支持 Ctrl+A / Backspace）。
+    fn clear_log_filter(&mut self, cx: &mut Context<Self>) {
+        self.log_filter_input
+            .update(cx, |input, cx| input.set_value("", cx));
         cx.notify();
     }
 
@@ -278,9 +337,34 @@ impl Render for Dashboard {
         let picker_open = self.picker_open;
         let site_names = self.site_names.clone();
 
+        // 过滤框内容由输入框持有；输入变化会通知本视图重绘。
+        self.log_panel.filter = self.log_filter_input.read(cx).value();
+        let log_lines = log_panel::visible_lines(
+            &s.log_lines,
+            s.log_seq,
+            self.log_panel.cleared_after_seq,
+            &self.log_panel.filter,
+        );
+        let log_paused = self.log_panel.paused;
+        let log_cleared = self.log_panel.cleared_after_seq.is_some();
+        let log_filtering = !self.log_panel.filter_is_empty();
+        let log_text = if log_lines.is_empty() {
+            if s.log_lines.is_empty() {
+                "等待运行…".to_string()
+            } else if log_filtering {
+                "没有匹配的日志".to_string()
+            } else if log_cleared {
+                "显示已清空，新日志会继续出现".to_string()
+            } else {
+                "等待运行…".to_string()
+            }
+        } else {
+            log_lines.join("\n")
+        };
+
         // 日志自动滚到底部：日志序号变化（即使 400 行环形缓冲已满、行数不变）
-        // 就请求下一次布局滚到末尾；手动上滚后没有新日志不会被拽回。
-        if s.log_seq != self.last_log_seq {
+        // 就请求下一次布局滚到末尾；暂停跟随后不再拽回，手动上滚也不会被拽回。
+        if !log_paused && s.log_seq != self.last_log_seq {
             self.last_log_seq = s.log_seq;
             self.log_scroll.scroll_to_bottom();
         }
@@ -573,94 +657,148 @@ impl Render for Dashboard {
                                     .collect::<Vec<_>>()
                             }),
                     )
-                    // 日志面板（终端风 + 自绘滚动条）
+                    // 日志面板：工具条（过滤/跟随/清空/导出）+ 终端风内容 + 自绘滚动条
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
-                            .relative()
-                            .on_drag_move(cx.listener(
-                                |this, event: &DragMoveEvent<LogScrollDrag>, _window, cx| {
-                                    let Some(drag) =
-                                        event.dragged_item().downcast_ref::<LogScrollDrag>()
-                                    else {
-                                        return;
-                                    };
-                                    // 轨道上下各留 6px；鼠标位置换算成轨道内的相对坐标。
-                                    let local_y =
-                                        f32::from(event.event.position.y - event.bounds.top())
-                                            - 6.0;
-                                    let travel = (drag.track_h - drag.thumb_h).max(1.0);
-                                    let top = (local_y - drag.grab_y).clamp(0.0, travel);
-                                    let ratio = top / travel;
-                                    this.log_scroll
-                                        .set_offset(point(px(0.), px(-ratio * drag.max_offset)));
-                                    cx.notify();
-                                },
-                            ))
+                            .flex()
+                            .flex_col()
                             .child(
                                 div()
-                                    .id("log-panel")
-                                    .track_scroll(&self.log_scroll)
-                                    .size_full()
-                                    .rounded_md()
-                                    .bg(theme::INPUT_BG)
-                                    .p_3()
-                                    .pr_5()
-                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .pb_2()
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .text_color(theme::TEXT_DIM)
-                                            .font_family("Consolas")
-                                            .line_height(relative(1.6))
-                                            .child(if s.log_lines.is_empty() {
-                                                "等待运行…".to_string()
-                                            } else {
-                                                s.log_lines.join("\n")
+                                            .text_xs()
+                                            .text_color(theme::TEXT_FAINT)
+                                            .child(format!("日志 · {} 行", log_lines.len())),
+                                    )
+                                    .child(div().w(px(180.)).child(self.log_filter_input.clone()))
+                                    .child(Self::tool_button(
+                                        if log_paused {
+                                            "恢复跟随"
+                                        } else {
+                                            "暂停跟随"
+                                        },
+                                        "log-toggle-follow",
+                                        cx.listener(|this, _ev, _w, cx| this.toggle_log_follow(cx)),
+                                    ))
+                                    .child(Self::tool_button(
+                                        "清空显示",
+                                        "log-clear-view",
+                                        cx.listener(|this, _ev, _w, cx| this.clear_log_view(cx)),
+                                    ))
+                                    .child(Self::tool_button(
+                                        "导出",
+                                        "log-export",
+                                        cx.listener(|this, _ev, _w, cx| this.export_log_view(cx)),
+                                    ))
+                                    .children(if log_filtering {
+                                        vec![Self::tool_button(
+                                            "清空过滤",
+                                            "log-clear-filter",
+                                            cx.listener(|this, _ev, _w, cx| {
+                                                this.clear_log_filter(cx)
                                             }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("log-scrollbar")
-                                    .absolute()
-                                    .top(px(6.))
-                                    .bottom(px(6.))
-                                    .right(px(4.))
-                                    .w(px(6.))
-                                    .rounded_full()
-                                    .bg(if show_scrollbar {
-                                        theme::DIVIDER
-                                    } else {
-                                        theme::TRANSPARENT
-                                    })
-                                    .children(if show_scrollbar {
-                                        vec![div()
-                                            .id("log-scrollbar-thumb")
-                                            .absolute()
-                                            .left(px(0.))
-                                            .top(px(thumb_top))
-                                            .w_full()
-                                            .h(px(thumb_h))
-                                            .rounded_full()
-                                            .bg(theme::TEXT_FAINT)
-                                            .cursor_pointer()
-                                            .hover(|this| this.bg(theme::ACCENT))
-                                            .on_drag(
-                                                LogScrollDrag {
-                                                    track_h,
-                                                    thumb_h,
-                                                    max_offset: log_max,
-                                                    grab_y: thumb_h / 2.0,
-                                                },
-                                                |_info, _position, _window, cx| {
-                                                    cx.new(|_| LogScrollGhost)
-                                                },
-                                            )]
+                                        )]
                                     } else {
                                         vec![]
                                     }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .relative()
+                                    .on_drag_move(cx.listener(
+                                        |this,
+                                         event: &DragMoveEvent<LogScrollDrag>,
+                                         _window,
+                                         cx| {
+                                            let Some(drag) = event
+                                                .dragged_item()
+                                                .downcast_ref::<LogScrollDrag>()
+                                            else {
+                                                return;
+                                            };
+                                            // 轨道上下各留 6px；鼠标位置换算成轨道内的相对坐标。
+                                            let local_y = f32::from(
+                                                event.event.position.y - event.bounds.top(),
+                                            ) - 6.0;
+                                            let travel = (drag.track_h - drag.thumb_h).max(1.0);
+                                            let top = (local_y - drag.grab_y).clamp(0.0, travel);
+                                            let ratio = top / travel;
+                                            this.log_scroll.set_offset(point(
+                                                px(0.),
+                                                px(-ratio * drag.max_offset),
+                                            ));
+                                            cx.notify();
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .id("log-panel")
+                                            .track_scroll(&self.log_scroll)
+                                            .size_full()
+                                            .rounded_md()
+                                            .bg(theme::INPUT_BG)
+                                            .p_3()
+                                            .pr_5()
+                                            .overflow_y_scroll()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(theme::TEXT_DIM)
+                                                    .font_family("Consolas")
+                                                    .line_height(relative(1.6))
+                                                    .child(log_text),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("log-scrollbar")
+                                            .absolute()
+                                            .top(px(6.))
+                                            .bottom(px(6.))
+                                            .right(px(4.))
+                                            .w(px(6.))
+                                            .rounded_full()
+                                            .bg(if show_scrollbar {
+                                                theme::DIVIDER
+                                            } else {
+                                                theme::TRANSPARENT
+                                            })
+                                            .children(if show_scrollbar {
+                                                vec![div()
+                                                    .id("log-scrollbar-thumb")
+                                                    .absolute()
+                                                    .left(px(0.))
+                                                    .top(px(thumb_top))
+                                                    .w_full()
+                                                    .h(px(thumb_h))
+                                                    .rounded_full()
+                                                    .bg(theme::TEXT_FAINT)
+                                                    .cursor_pointer()
+                                                    .hover(|this| this.bg(theme::ACCENT))
+                                                    .on_drag(
+                                                        LogScrollDrag {
+                                                            track_h,
+                                                            thumb_h,
+                                                            max_offset: log_max,
+                                                            grab_y: thumb_h / 2.0,
+                                                        },
+                                                        |_info, _position, _window, cx| {
+                                                            cx.new(|_| LogScrollGhost)
+                                                        },
+                                                    )]
+                                            } else {
+                                                vec![]
+                                            }),
+                                    ),
                             ),
                     ),
             )

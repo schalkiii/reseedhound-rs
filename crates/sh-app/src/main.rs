@@ -15,6 +15,7 @@
 
 mod config_store;
 mod dashboard;
+mod log_panel;
 mod settings;
 mod setup_wizard;
 mod single_instance;
@@ -51,6 +52,31 @@ struct DashParts {
     actions: tokio::sync::mpsc::Sender<dashboard::GuiAction>,
     tray: std::sync::mpsc::Sender<TrayCommand>,
     store: Arc<ConfigStore>,
+}
+
+impl DashParts {
+    /// 两个入口（首次构建/向导完成后切换）共用同一份字段装配，新增字段只改这里。
+    fn dashboard(
+        &self,
+        log_filter_input: gpui::Entity<text_input::TextInput>,
+        settings: Option<gpui::Entity<settings::SettingsPage>>,
+    ) -> Dashboard {
+        Dashboard {
+            state: self.state.clone(),
+            trigger: self.trigger.clone(),
+            actions: self.actions.clone(),
+            tray: self.tray.clone(),
+            page: dashboard::Page::Dashboard,
+            settings,
+            config_store: self.store.clone(),
+            picker_open: false,
+            site_names: Vec::new(),
+            log_scroll: gpui::ScrollHandle::new(),
+            last_log_seq: 0,
+            log_panel: log_panel::LogPanelState::default(),
+            log_filter_input,
+        }
+    }
 }
 
 /// 安装 panic 钩子：把 panic 位置与原因写进 `logs/panic.log`（追加，独立于 tracing，
@@ -93,18 +119,12 @@ fn install_panic_hook() {
 
 impl RootView {
     fn build_dash(&mut self, parts: &DashParts, cx: &mut Context<Self>) {
-        let dash = cx.new(|_| Dashboard {
-            state: parts.state.clone(),
-            trigger: parts.trigger.clone(),
-            actions: parts.actions.clone(),
-            tray: parts.tray.clone(),
-            page: dashboard::Page::Dashboard,
-            settings: None,
-            config_store: parts.store.clone(),
-            picker_open: false,
-            site_names: Vec::new(),
-            log_scroll: gpui::ScrollHandle::new(),
-            last_log_seq: 0,
+        let dash = cx.new(|cx| {
+            let log_filter_input =
+                cx.new(|cx| text_input::TextInput::new(cx, "过滤日志关键字…", "", false));
+            cx.observe(&log_filter_input, |_this, _input, cx| cx.notify())
+                .detach();
+            parts.dashboard(log_filter_input, None)
         });
         *self = RootView::Dash(dash);
         cx.notify();
@@ -358,18 +378,13 @@ fn main() {
                 let parts = dash_parts.clone();
                 if has_config {
                     cx.new(|cx| {
-                        let dash = cx.new(|_| Dashboard {
-                            state: parts.state.clone(),
-                            trigger: parts.trigger.clone(),
-                            actions: parts.actions.clone(),
-                            tray: parts.tray.clone(),
-                            page: dashboard::Page::Dashboard,
-                            settings: None,
-                            config_store: parts.store.clone(),
-                            picker_open: false,
-                            site_names: Vec::new(),
-                            log_scroll: gpui::ScrollHandle::new(),
-                            last_log_seq: 0,
+                        let dash = cx.new(|cx| {
+                            let log_filter_input = cx.new(|cx| {
+                                text_input::TextInput::new(cx, "过滤日志关键字…", "", false)
+                            });
+                            cx.observe(&log_filter_input, |_this, _input, cx| cx.notify())
+                                .detach();
+                            parts.dashboard(log_filter_input, None)
                         });
                         RootView::Dash(dash)
                     })
