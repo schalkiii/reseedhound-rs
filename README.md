@@ -53,7 +53,7 @@ GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需�
 
 ```
 cargo fmt --all -- --check                    # 格式
-cargo test --workspace                        # 101 个测试
+cargo test --workspace                        # 103 个测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 

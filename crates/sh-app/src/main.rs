@@ -23,6 +23,7 @@ mod theme;
 mod tray;
 mod window_focus;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +33,7 @@ use sh_core::config::Config;
 use config_store::ConfigStore;
 use dashboard::{Dashboard, RunState};
 use setup_wizard::SetupWizard;
-use tray::TrayCommand;
+use tray::{TrayCommand, TrayControl};
 
 /// 窗口根视图：向导 / 仪表盘二态（向导完成事件驱动切换）。
 enum RootView {
@@ -207,13 +208,23 @@ fn main() {
 
     // 托盘（独立线程，始终常驻，与配置状态无关）
     let tray_status = Arc::new(Mutex::new("ReseedHound RS - 空闲".to_string()));
+    let scheduler_flag = Arc::new(AtomicBool::new(false));
     let (tray_tx, tray_rx) = std::sync::mpsc::channel::<TrayCommand>();
+    let (control_tx, control_rx) = std::sync::mpsc::channel::<TrayControl>();
     {
         let tray_trigger = trigger_tx.clone();
         let tray_stop = stop_tx.clone();
         let tray_status = tray_status.clone();
+        let tray_scheduler = scheduler_flag.clone();
         std::thread::spawn(move || {
-            if let Err(e) = tray::run_tray(tray_rx, tray_trigger, tray_stop, tray_status) {
+            if let Err(e) = tray::run_tray(
+                tray_rx,
+                tray_trigger,
+                tray_stop,
+                tray_status,
+                control_tx,
+                tray_scheduler,
+            ) {
                 tracing::error!("托盘异常: {e}");
             }
         });
@@ -282,6 +293,7 @@ fn main() {
             arm_scheduler();
         }
 
+        let control_store = store.clone();
         let dash_parts = DashParts {
             state: state.clone(),
             trigger: trigger_tx.clone(),
@@ -381,13 +393,38 @@ fn main() {
         // 定时刷新（500ms 轮询共享状态）
         let status_state = state.clone();
         let status_slot = tray_status.clone();
+        let scheduler_flag_loop = scheduler_flag.clone();
         cx.spawn(async move |cx: &mut AsyncApp| loop {
+            while let Ok(command) = control_rx.try_recv() {
+                match command {
+                    TrayControl::SetScheduler(enabled) => {
+                        let result = control_store.set_scheduler_enabled(enabled);
+                        if let Ok(mut state) = status_state.lock() {
+                            match result {
+                                Ok(()) => {
+                                    state.scheduler_on = enabled;
+                                    state.push_log(format!(
+                                        "[托盘] 定时调度已{}",
+                                        if enabled { "恢复" } else { "暂停" }
+                                    ));
+                                }
+                                Err(e) => state.push_log(format!("[托盘] 切换调度失败: {e}")),
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut scheduler_on = false;
             if let Ok(state) = status_state.lock() {
+                scheduler_on = state.scheduler_on;
                 let text = tray::status_text(&state);
                 if let Ok(mut slot) = status_slot.lock() {
                     *slot = text;
                 }
             }
+            scheduler_flag_loop.store(scheduler_on, Ordering::Relaxed);
+
             if cx.update(|cx| cx.refresh_windows()).is_err() {
                 break;
             }

@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sh_core::config::defaults;
+use sh_core::config::{defaults, ConfigFile};
 
 // ---------- 标量编解码（读写必须对称） ----------
 
@@ -486,6 +486,7 @@ fn ensure_valid_sites(content: &str) -> anyhow::Result<()> {
 }
 
 /// GUI 编辑会话：读取时解析为表单模型，保存时逐字段写回。
+#[derive(Clone)]
 pub struct ConfigStore {
     config_path: PathBuf,
     sites_path: PathBuf,
@@ -661,6 +662,28 @@ impl ConfigStore {
         ensure_valid_sites(&next)?;
         std::fs::write(&self.sites_path, next)?;
         Ok(())
+    }
+
+    /// 读取当前调度设置，供托盘暂停/恢复时保留间隔与启动行为。
+    pub fn scheduler_settings(&self) -> anyhow::Result<(bool, f64, bool)> {
+        let content = self.read_config_text()?;
+        let parsed: ConfigFile = serde_yaml::from_str(&content)?;
+        let scheduler = parsed.scheduler.unwrap_or_default();
+        Ok((
+            scheduler.enabled.unwrap_or(defaults::SCHEDULER_ENABLED),
+            scheduler
+                .interval_minutes
+                .unwrap_or(defaults::SCHEDULER_INTERVAL_MINUTES),
+            scheduler
+                .run_on_start
+                .unwrap_or(defaults::SCHEDULER_RUN_ON_START),
+        ))
+    }
+
+    /// 只切换调度开关，保留间隔与启动行为。
+    pub fn set_scheduler_enabled(&self, enabled: bool) -> anyhow::Result<()> {
+        let (_, interval, run_on_start) = self.scheduler_settings()?;
+        self.save_scheduler(enabled, interval, run_on_start)
     }
 
     /// 保存调度设置 → config.yaml。
@@ -1279,5 +1302,29 @@ sites:
         let saved = store.read_sites_text().unwrap();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
         assert_eq!(parsed["sites"][0]["passkey"].as_str(), Some("12345678"));
+    }
+
+    #[test]
+    fn scheduler_toggle_preserves_interval_and_startup() {
+        let store = tmp_store(
+            "schedtoggle",
+            "scheduler:\n  enabled: true\n  interval_minutes: 15\n  run_on_start: false\n",
+            "sites: []\n",
+        );
+        store.set_scheduler_enabled(false).unwrap();
+        assert_eq!(store.scheduler_settings().unwrap(), (false, 15.0, false));
+        let saved = store.read_config_text().unwrap();
+        assert!(saved.contains("interval_minutes: 15"));
+        assert!(saved.contains("run_on_start: false"));
+    }
+
+    #[test]
+    fn scheduler_settings_reads_existing_values() {
+        let store = tmp_store(
+            "schedread",
+            "scheduler:\n  enabled: true\n  interval_minutes: 15\n  run_on_start: false\n",
+            "sites: []\n",
+        );
+        assert_eq!(store.scheduler_settings().unwrap(), (true, 15.0, false));
     }
 }

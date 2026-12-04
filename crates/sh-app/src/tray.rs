@@ -4,6 +4,7 @@
 //! “退出”会先给主窗口发 WM_CLOSE 并置退出标志，让 GPUI 正常走关窗/退出流程；
 //! 直接点窗口关闭按钮则只隐藏到托盘（见 window_focus.rs）。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +13,12 @@ use crate::dashboard::RunState;
 #[derive(Clone)]
 pub enum TrayCommand {
     Quit,
+}
+
+/// 托盘发回 GUI 的控制指令。
+#[derive(Clone, Copy, Debug)]
+pub enum TrayControl {
+    SetScheduler(bool),
 }
 
 /// 把共享运行状态压成托盘提示文字。Windows 托盘提示最长 127 个字符，
@@ -51,17 +58,27 @@ pub fn run_tray(
     trigger: tokio::sync::mpsc::Sender<()>,
     stop: tokio::sync::watch::Sender<bool>,
     status: Arc<Mutex<String>>,
+    control: std::sync::mpsc::Sender<TrayControl>,
+    scheduler_on: Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use tray_icon::menu::{Menu, MenuItem};
     use tray_icon::{TrayIconBuilder, TrayIconEvent};
 
     let open = MenuItem::new("打开仪表盘", true, None);
     let run_now = MenuItem::new("立即辅种", true, None);
+    let pause = MenuItem::new("暂停调度", true, None);
+    let resume = MenuItem::new("恢复调度", true, None);
     let quit = MenuItem::new("退出", true, None);
     let menu = Menu::new();
     menu.append(&open)?;
     menu.append(&run_now)?;
+    menu.append(&pause)?;
+    menu.append(&resume)?;
     menu.append(&quit)?;
+
+    let mut last_scheduler_on = scheduler_on.load(Ordering::Relaxed);
+    pause.set_enabled(last_scheduler_on);
+    resume.set_enabled(!last_scheduler_on);
 
     let icon = tray_icon()?;
     let tray = TrayIconBuilder::new()
@@ -73,6 +90,13 @@ pub fn run_tray(
     let mut last_tooltip = String::new();
 
     loop {
+        let enabled = scheduler_on.load(Ordering::Relaxed);
+        if enabled != last_scheduler_on {
+            pause.set_enabled(enabled);
+            resume.set_enabled(!enabled);
+            last_scheduler_on = enabled;
+        }
+
         if let Ok(text) = status.lock() {
             if *text != last_tooltip {
                 let _ = tray.set_tooltip(Some(text.as_str()));
@@ -102,6 +126,10 @@ pub fn run_tray(
                 crate::window_focus::focus_main_window();
             } else if event.id == run_now.id() {
                 let _ = trigger.try_send(());
+            } else if event.id == pause.id() {
+                let _ = control.send(TrayControl::SetScheduler(false));
+            } else if event.id == resume.id() {
+                let _ = control.send(TrayControl::SetScheduler(true));
             } else if event.id == quit.id() {
                 crate::window_focus::request_exit_and_close();
                 let _ = stop.send(true);
