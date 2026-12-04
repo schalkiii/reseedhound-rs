@@ -8,7 +8,7 @@
 
 - 版本：`0.2.3`，GitHub release 已发布，tag 指向 `c96f269`。
 - 测试：109 个通过（app 26 / core 36 / engine 45 / 集成 2），`cargo fmt --all -- --check` 通过，`cargo clippy --workspace --all-targets -- -D warnings` 0 警告。
-- CI：run `47253551230` 三组任务全部通过；release 构建和 Windows 全量测试在 CI 内复跑。
+- CI：run `47254557955` 三组任务全部通过；release 构建和 Windows 全量测试在 CI 内复跑。
 - 覆盖率：`sh-core + sh-engine` 行 70.97%、区域 68.68%；`sh-app` 未纳入，原因和分文件数字见 `docs/COVERAGE-2026-12-04.md`。
 - 部署：`deploy` 两个 exe 已更新为 `0.2.3`，`BUILD-INFO.txt` 的提交号、大小、SHA256 与实际文件一致；release 资产同名同大小。
 - 真机：release GUI 启动、关闭收进托盘、进程存活、标记文件写入均已验证；第二次关闭不重复提示沿用 R4 的证据。
