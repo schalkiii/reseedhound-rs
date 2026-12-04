@@ -27,7 +27,9 @@
 - [AUDIT-REPORT-2026-12-04-R3.md](AUDIT-REPORT-2026-12-04-R3.md) — 运行历史增量审计（当轮已修复）
 - [AUDIT-REPORT-2026-12-04-R4.md](AUDIT-REPORT-2026-12-04-R4.md) — 首次收进托盘提示增量审计（当轮已修复）
 - [AUDIT-REPORT-2026-12-04-R5.md](AUDIT-REPORT-2026-12-04-R5.md) — v0.2.3 发布后复审（无新增阻断项）
-- [COVERAGE-2026-12-04.md](COVERAGE-2026-12-04.md) — sh-core + sh-engine 的 llvm-cov 行覆盖率快照
+- [AUDIT-REPORT-2026-12-04-R6.md](AUDIT-REPORT-2026-12-04-R6.md) — 日志面板增量审计（问题已修复，数字为当轮快照）
+- [AUDIT-REPORT-2026-12-04-R7.md](AUDIT-REPORT-2026-12-04-R7.md) — R6 修复后复审（无新增阻断项）
+- [COVERAGE-2026-12-04.md](COVERAGE-2026-12-04.md) — 生产口径行覆盖率快照（核心两层 80.31%）
 - [GUI-FIX-2026-11-16.md](GUI-FIX-2026-11-16.md) — 早期 GPUI 适配记录
 - [CONFIG-FIX-2026-11-17.md](CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 修复
 - [PERF-2026-11-17.md](PERF-2026-11-17.md) — 性能实测
@@ -47,6 +49,9 @@ gh release list
 ## GUI 视觉记录
 
 - [日志面板改前改后](GUI-日志面板-改前改后.png)
+- [日志面板 · 关键字过滤](GUI-日志面板-过滤.png)
+- [日志面板 · 暂停跟随](GUI-日志面板-暂停跟随.png)
+- [日志面板 · 导出](GUI-日志面板-导出.png)（截图拍摄于文件名加毫秒之前，当前版本会带 `-mmm` 后缀）
 - [应用图标](GUI-应用图标.png)
 - [托盘图标改前改后](GUI-托盘图标-改前改后.png)
 - [运行历史 · 仪表盘最近](GUI-运行历史-仪表盘.png)

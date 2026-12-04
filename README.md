@@ -6,7 +6,7 @@ qBittorrent / Transmission 做种。原生 exe、GPUI 图形界面、Windows 托
 
 ## 下载与运行
 
-Release 附两个 exe，放同一目录。当前版本：[v0.2.3](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.3)。
+Release 附两个 exe，放同一目录。当前版本：[v0.2.4](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.4)。
 
 ```
 reseedhound-gui.exe    # GUI（无配置时进首启向导）
@@ -24,10 +24,14 @@ reseedhound.exe        # CLI（无参数 = 启动 GUI）
 - 托盘“退出”和仪表盘底部“退出”才会真正结束进程。
 - 每轮辅种摘要写入 `data/cache.db` 的 `run_history`（最近 200 轮）；仪表盘顶部显示最近 3 条，
   “历史”页可看最近 20 条的开始时间、触发方式、模式、数量与错误摘要。
+- 日志面板支持关键字过滤、暂停/恢复自动跟随、清空当前显示、导出当前视图到
+  `logs/gui-log-时间戳.txt`。清空和导出都只影响面板，不删也不改 `logs/reseed.log`；
+  导出遇到同名文件自动加 `-2`、`-3` 后缀，不会覆盖旧文件。
 
 ## CLI 命令面
 
 ```
+reseedhound --version       # 打印版本号
 reseedhound reseed          # 单次辅种（scheduler.enabled=true 时自动切定时）
 reseedhound schedule        # 定时调度
 reseedhound sync-cookies    # 从 CookieCloud 同步站点 Cookie
@@ -57,7 +61,7 @@ GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需�
 
 ```
 cargo fmt --all -- --check                    # 格式
-cargo test --workspace                        # 109 个测试
+cargo test --workspace                        # 170 个测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 

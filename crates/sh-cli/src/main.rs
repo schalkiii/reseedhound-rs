@@ -18,7 +18,7 @@ use sh_engine::scheduler::ReseedScheduler;
 use sh_engine::seeder::{ReseedEngine, RunOptions};
 
 #[derive(Parser, Debug)]
-#[command(name = "reseedhound", about = "ReseedHound RS - PT 辅种引擎")]
+#[command(name = "reseedhound", version, about = "ReseedHound RS - PT 辅种引擎")]
 struct Cli {
     /// 演练模式：查询站点但不添加种子
     #[arg(long, global = true)]
