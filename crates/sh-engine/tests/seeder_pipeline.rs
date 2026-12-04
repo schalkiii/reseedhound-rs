@@ -5,6 +5,7 @@
 //! 不引入额外依赖，也不依赖真实站点的配额与凭据。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sh_core::config::Config;
@@ -256,16 +257,20 @@ impl Drop for TempDir {
 }
 
 async fn build_harness(qb_state: Arc<MockState>, site_state: Arc<MockState>) -> Harness {
+    // Windows 的 SystemTime 分辨率可能让两个并行测试拿到同一个纳秒值；只用
+    // pid + 时间会撞目录，导致一个测试把另一个的配置/缓存删掉。进程内序号兜底。
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let qb_port = spawn_mock(qb_state.clone(), qb_handler).await;
     let site_port = spawn_mock(site_state, site_handler).await;
 
     let dir = std::env::temp_dir().join(format!(
-        "sh_pipeline_{}_{}",
+        "sh_pipeline_{}_{}_{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let torrent_dir = dir.join("torrents");
     std::fs::create_dir_all(&torrent_dir).unwrap();
