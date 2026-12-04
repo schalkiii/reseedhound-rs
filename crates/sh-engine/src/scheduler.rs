@@ -9,6 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use sh_core::cache::{RunRecord, TorrentCache};
 use sh_core::config::Config;
 
 use crate::feishu::FeishuNotifier;
@@ -54,11 +55,39 @@ pub struct CycleReport {
     pub dead: u64,
     /// 本轮耗时（秒）。
     pub duration_secs: f64,
-    /// 本轮结束时刻（本地时间）。
+    /// 本轮开始时刻（本地时间，YYYY-MM-DD HH:MM:SS）。
+    pub started_at: String,
+    /// 本轮结束时刻（本地时间，HH:MM:SS）。
     pub finished_at: String,
+    /// scheduled / manual。
+    pub trigger: String,
+    /// copy / hardlink 等运行模式。
+    pub mode: String,
+    pub dry_run: bool,
     /// 站点明细（按名称排序）。
     pub sites: Vec<SiteCycleSummary>,
     pub error: Option<String>,
+}
+
+impl CycleReport {
+    /// 转成落盘/界面共用的一行运行摘要，避免两处字段映射各写一遍。
+    pub fn to_run_record(&self) -> RunRecord {
+        RunRecord {
+            id: 0,
+            started_at: self.started_at.clone(),
+            finished_at: self.finished_at.clone(),
+            trigger: self.trigger.clone(),
+            mode: self.mode.clone(),
+            dry_run: self.dry_run,
+            total_torrents: self.total_torrents,
+            matched: self.matched,
+            succeeded: self.succeeded,
+            failed: self.failed,
+            dead: self.dead,
+            duration_secs: self.duration_secs,
+            error: self.error.clone(),
+        }
+    }
 }
 
 impl ReseedScheduler {
@@ -191,52 +220,63 @@ impl ReseedScheduler {
         }
         let mut report = CycleReport {
             cycle,
+            started_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             ..Default::default()
         };
         let config = self.sync_cookies_if_enabled().await;
         let run_options = self.effective_options();
+        report.mode = config.operation_mode();
+        report.dry_run = run_options.dry_run;
         match ReseedEngine::new(config).await {
             Ok(engine) => {
                 if let Err(e) = engine.start().await {
                     report.error = Some(format!("引擎启动失败: {e}"));
-                    return report;
-                }
-                match engine.run(&run_options).await {
-                    Ok(stats) => {
-                        report.total_torrents = stats.total_torrents;
-                        report.succeeded = stats.succeeded_count;
-                        report.failed = stats.failed_count;
-                        report.matched = stats.matched_count;
-                        report.dead = stats.dead_count;
-                        // 站点明细（名称排序）
-                        let mut names: std::collections::BTreeSet<String> =
-                            stats.site_match_counts.keys().cloned().collect();
-                        names.extend(stats.site_succeeded.keys().cloned());
-                        names.extend(stats.site_failed.keys().cloned());
-                        report.sites = names
-                            .into_iter()
-                            .map(|name| SiteCycleSummary {
-                                matched: stats.site_match_counts.get(&name).copied().unwrap_or(0),
-                                succeeded: stats.site_succeeded.get(&name).copied().unwrap_or(0),
-                                failed: stats.site_failed.get(&name).copied().unwrap_or(0),
-                                name,
-                            })
-                            .collect();
-                        // 飞书通知（凭据始终取原始配置，与同步无关）
-                        if let Some(notifier) = FeishuNotifier::from_config(
-                            &self.config.feishu_webhook_url(),
-                            self.config.feishu_secret().as_deref(),
-                        ) {
-                            notifier.send_report_card(&stats).await;
-                            if !stats.credential_failures.is_empty() {
-                                notifier
-                                    .send_credential_alert(&stats.credential_failures)
-                                    .await;
+                } else {
+                    match engine.run(&run_options).await {
+                        Ok(stats) => {
+                            report.total_torrents = stats.total_torrents;
+                            report.succeeded = stats.succeeded_count;
+                            report.failed = stats.failed_count;
+                            report.matched = stats.matched_count;
+                            report.dead = stats.dead_count;
+                            // 站点明细（名称排序）
+                            let mut names: std::collections::BTreeSet<String> =
+                                stats.site_match_counts.keys().cloned().collect();
+                            names.extend(stats.site_succeeded.keys().cloned());
+                            names.extend(stats.site_failed.keys().cloned());
+                            report.sites = names
+                                .into_iter()
+                                .map(|name| SiteCycleSummary {
+                                    matched: stats
+                                        .site_match_counts
+                                        .get(&name)
+                                        .copied()
+                                        .unwrap_or(0),
+                                    succeeded: stats
+                                        .site_succeeded
+                                        .get(&name)
+                                        .copied()
+                                        .unwrap_or(0),
+                                    failed: stats.site_failed.get(&name).copied().unwrap_or(0),
+                                    name,
+                                })
+                                .collect();
+                            // 飞书通知（凭据始终取原始配置，与同步无关）
+                            if let Some(notifier) = FeishuNotifier::from_config(
+                                &self.config.feishu_webhook_url(),
+                                self.config.feishu_secret().as_deref(),
+                            ) {
+                                notifier.send_report_card(&stats).await;
+                                if !stats.credential_failures.is_empty() {
+                                    notifier
+                                        .send_credential_alert(&stats.credential_failures)
+                                        .await;
+                                }
                             }
                         }
-                    }
-                    Err(e) => {
-                        report.error = Some(format!("辅种运行失败: {e}"));
+                        Err(e) => {
+                            report.error = Some(format!("辅种运行失败: {e}"));
+                        }
                     }
                 }
             }
@@ -302,7 +342,7 @@ impl ReseedScheduler {
 
             if enabled && (run_on_start || !first) {
                 cycle += 1;
-                self.execute_cycle(cycle).await;
+                self.execute_cycle(cycle, "scheduled").await;
             }
             first = false;
 
@@ -340,7 +380,7 @@ impl ReseedScheduler {
                         if received {
                             cycle += 1;
                             tracing::info!("===== 手动触发 第 {cycle} 轮辅种 =====");
-                            self.execute_cycle(cycle).await;
+                            self.execute_cycle(cycle, "manual").await;
                             elapsed = 0.0;
                         }
                         // 触发通道关闭（发送端全部 drop）→ 忽略，继续定时轮次
@@ -351,14 +391,26 @@ impl ReseedScheduler {
     }
 
     /// 执行单轮并上报（日志 + 回调）。
-    async fn execute_cycle(&self, cycle: u64) {
+    async fn execute_cycle(&self, cycle: u64, trigger: &str) {
         tracing::info!("===== 第 {cycle} 轮辅种 =====");
-        let report = self.run_cycle(cycle).await;
+        let mut report = self.run_cycle(cycle).await;
+        report.trigger = trigger.to_string();
         if let Some(err) = &report.error {
             tracing::error!("{err}");
         }
+        self.record_run(&report);
         if let Some(cb) = &self.on_report {
             cb(&report);
+        }
+    }
+
+    /// 落盘本轮摘要。写库失败只告警，不影响辅种结果与 GUI 上报。
+    fn record_run(&self, report: &CycleReport) {
+        let record = report.to_run_record();
+        let db_path = self.config.db_path();
+        match TorrentCache::open(&db_path).and_then(|cache| cache.insert_run(&record)) {
+            Ok(id) => tracing::debug!("运行历史已写入 id={id}（{db_path}）"),
+            Err(e) => tracing::warn!("运行历史写入失败（{db_path}）: {e}"),
         }
     }
 }
@@ -436,5 +488,38 @@ mod tests {
         assert_eq!(scheduler.reload_config().operation_mode(), "jackett");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cycle_report_maps_to_run_record() {
+        let report = CycleReport {
+            cycle: 9,
+            total_torrents: 100,
+            succeeded: 7,
+            failed: 2,
+            matched: 12,
+            dead: 1,
+            duration_secs: 3.5,
+            started_at: "2026-12-04 10:00:00".into(),
+            finished_at: "10:00:03".into(),
+            trigger: "manual".into(),
+            mode: "copy".into(),
+            dry_run: true,
+            sites: vec![],
+            error: Some("站点超时".into()),
+        };
+        let run = report.to_run_record();
+        assert_eq!(run.id, 0);
+        assert_eq!(run.started_at, report.started_at);
+        assert_eq!(run.trigger, "manual");
+        assert_eq!(run.mode, "copy");
+        assert!(run.dry_run);
+        assert_eq!(run.total_torrents, 100);
+        assert_eq!(run.matched, 12);
+        assert_eq!(run.succeeded, 7);
+        assert_eq!(run.failed, 2);
+        assert_eq!(run.dead, 1);
+        assert_eq!(run.duration_secs, 3.5);
+        assert_eq!(run.error.as_deref(), Some("站点超时"));
     }
 }

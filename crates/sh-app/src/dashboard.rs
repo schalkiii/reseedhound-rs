@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use gpui::*;
+use sh_core::cache::RunRecord;
 
 use crate::theme;
 use crate::tray::TrayCommand;
@@ -48,6 +49,8 @@ pub struct RunState {
     pub selected_sites: Vec<String>,
     /// 终止标志：GUI「终止本轮」置位，引擎在批次边界提前收尾。
     pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// 最近若干轮摘要（新 → 旧，最多 20 条）。
+    pub recent_runs: Vec<RunRecord>,
 }
 
 impl RunState {
@@ -71,6 +74,7 @@ impl RunState {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Page {
     Dashboard,
+    History,
     Settings,
 }
 
@@ -256,6 +260,9 @@ impl Render for Dashboard {
         if self.page == Page::Settings {
             return self.render_settings_entry(cx).into_any_element();
         }
+        if self.page == Page::History {
+            return self.render_history_entry(cx).into_any_element();
+        }
 
         let s = self.state.lock().unwrap().clone();
         let (status_label, status_color) = theme::status_badge(s.running, s.scheduler_on);
@@ -357,6 +364,14 @@ impl Render for Dashboard {
                             .gap_1()
                             .items_center()
                             .child(Self::header_button(
+                                "历史",
+                                "nav-history",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.page = Page::History;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(Self::header_button(
                                 "设置",
                                 "nav-settings",
                                 cx.listener(|this, _ev, _w, cx| {
@@ -401,6 +416,43 @@ impl Render for Dashboard {
                         Self::stat("上次运行", s.last_run.clone(), theme::TEXT_DIM)
                     }),
             )
+            // 最近轮次：最多 3 条，和日志/站点明细同屏，不额外占一页
+            .child(if s.recent_runs.is_empty() {
+                div().into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .pb_2()
+                    .child(div().text_xs().text_color(theme::TEXT_FAINT).child("最近"))
+                    .children(s.recent_runs.iter().take(3).map(|run| {
+                        let time = run.started_at.get(5..16).unwrap_or(&run.started_at);
+                        let trigger = if run.trigger == "manual" {
+                            "手动"
+                        } else {
+                            "定时"
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme::TEXT_DIM)
+                            .font_family("Consolas")
+                            .child(time.to_string())
+                            .child(trigger)
+                            .child(format!("成功 {}", run.succeeded))
+                            .child(format!("失败 {}", run.failed))
+                            .child(format!("{:.1}s", run.duration_secs))
+                            .children(if run.error.is_some() {
+                                vec![div().text_color(theme::RED).child("异常")]
+                            } else {
+                                vec![]
+                            })
+                    }))
+                    .into_any_element()
+            })
             // 流水线进度条（阶段1/2/3，由日志行驱动）
             .child(if s.progress_total > 0 {
                 let frac = (s.progress_done as f32 / s.progress_total.max(1) as f32).min(1.0);
@@ -899,6 +951,148 @@ impl Render for Dashboard {
 impl Dashboard {
     /// 设置页入口：每次进入都从磁盘重建 SettingsPage（配置以磁盘为准，
     /// 避免向导/外部修改后显示陈旧值），保存走行级写回。
+    /// 运行历史页：只读最近 20 轮，字段与 run_history / 仪表盘“最近”一致。
+    fn render_history_entry(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let runs = self
+            .state
+            .lock()
+            .map(|s| s.recent_runs.clone())
+            .unwrap_or_default();
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme::BG)
+            .p_5()
+            .gap_0()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(theme::DIVIDER)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(Self::header_button(
+                                "←",
+                                "nav-back-history",
+                                cx.listener(|this, _ev, _w, cx| {
+                                    this.page = Page::Dashboard;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(div().text_base().text_color(theme::TEXT).child("运行历史")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::TEXT_FAINT)
+                            .child(format!("最近 {} 轮（最多保留 200 轮）", runs.len())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .pt_3()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .pb_2()
+                            .text_xs()
+                            .text_color(theme::TEXT_FAINT)
+                            .child(div().w(px(148.)).child("开始"))
+                            .child(div().w(px(36.)).child("触发"))
+                            .child(div().w(px(88.)).child("模式"))
+                            .child(div().w(px(36.)).child("演练"))
+                            .child(div().w(px(180.)).child("种子 / 匹配 / 成功 / 失败 / 死种"))
+                            .child(div().w(px(56.)).child("耗时"))
+                            .child("备注"),
+                    )
+                    .child(if runs.is_empty() {
+                        div()
+                            .text_sm()
+                            .text_color(theme::TEXT_FAINT)
+                            .child("还没有运行记录；完成一轮辅种后写入")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("run-history-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(runs.iter().map(|run| {
+                                let trigger = if run.trigger == "manual" {
+                                    "手动"
+                                } else {
+                                    "定时"
+                                };
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .py_2()
+                                    .border_b_1()
+                                    .border_color(theme::DIVIDER)
+                                    .text_xs()
+                                    .text_color(theme::TEXT_DIM)
+                                    .font_family("Consolas")
+                                    .child(div().w(px(148.)).child(run.started_at.clone()))
+                                    .child(div().w(px(36.)).child(trigger))
+                                    .child(div().w(px(88.)).child(run.mode.clone()))
+                                    .child(
+                                        div()
+                                            .w(px(36.))
+                                            .text_color(if run.dry_run {
+                                                theme::YELLOW
+                                            } else {
+                                                theme::TEXT_FAINT
+                                            })
+                                            .child(if run.dry_run { "是" } else { "—" }),
+                                    )
+                                    .child(div().w(px(180.)).child(format!(
+                                        "{} / {} / {} / {} / {}",
+                                        run.total_torrents,
+                                        run.matched,
+                                        run.succeeded,
+                                        run.failed,
+                                        run.dead
+                                    )))
+                                    .child(
+                                        div()
+                                            .w(px(56.))
+                                            .child(format!("{:.1}s", run.duration_secs)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(if run.error.is_some() {
+                                                theme::RED
+                                            } else {
+                                                theme::TEXT_FAINT
+                                            })
+                                            .child(
+                                                run.error
+                                                    .clone()
+                                                    .unwrap_or_else(|| "—".to_string()),
+                                            ),
+                                    )
+                            }))
+                            .into_any_element()
+                    }),
+            )
+    }
+
     fn render_settings_entry(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.settings.is_none() {
             let store = self.config_store.clone();

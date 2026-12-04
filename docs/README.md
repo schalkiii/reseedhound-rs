@@ -24,6 +24,7 @@
 - [AUDIT-REPORT-2026-11-17.md](AUDIT-REPORT-2026-11-17.md) — 第四轮审计
 - [AUDIT-REPORT-2026-12-02.md](AUDIT-REPORT-2026-12-02.md) — 2026-12-02 审计与配置差异
 - [AUDIT-REPORT-2026-12-02-R2.md](AUDIT-REPORT-2026-12-02-R2.md) — 2026-12-02 第二轮审计
+- [AUDIT-REPORT-2026-12-04-R3.md](AUDIT-REPORT-2026-12-04-R3.md) — 运行历史增量审计（当轮已修复）
 - [GUI-FIX-2026-11-16.md](GUI-FIX-2026-11-16.md) — 早期 GPUI 适配记录
 - [CONFIG-FIX-2026-11-17.md](CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 修复
 - [PERF-2026-11-17.md](PERF-2026-11-17.md) — 性能实测
@@ -45,6 +46,8 @@ gh release list
 - [日志面板改前改后](GUI-日志面板-改前改后.png)
 - [应用图标](GUI-应用图标.png)
 - [托盘图标改前改后](GUI-托盘图标-改前改后.png)
+- [运行历史 · 仪表盘最近](GUI-运行历史-仪表盘.png)
+- [运行历史 · 历史页](GUI-运行历史-历史页.png)
 
 ## 维护规则
 

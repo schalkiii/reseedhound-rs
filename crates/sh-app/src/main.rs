@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::*;
+use sh_core::cache::TorrentCache;
 use sh_core::config::Config;
 
 use config_store::ConfigStore;
@@ -188,9 +189,19 @@ fn main() {
                     }
                 };
                 // 状态锁用 if let：另一线程 panic 导致锁中毒时不应再连锁 panic
+                let recent_runs = match TorrentCache::open(&config.db_path())
+                    .and_then(|cache| cache.recent_runs(20))
+                {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        tracing::warn!("运行历史读取失败（界面显示为空）: {e}");
+                        Vec::new()
+                    }
+                };
                 if let Ok(mut s) = st.lock() {
                     s.scheduler_on = config.scheduler_enabled();
                     s.mode = config.operation_mode();
+                    s.recent_runs = recent_runs;
                 }
                 let trigger_rx = rx_slot.lock().unwrap().take();
                 let handle = spawn_scheduler(
@@ -553,6 +564,9 @@ fn spawn_scheduler(
                         "{} · 成功 {} / 失败 {} / 耗时 {:.1}s",
                         report.finished_at, report.succeeded, report.failed, report.duration_secs
                     );
+                    // 与调度器落盘记录保持一致；最多保留 20 条供仪表盘显示。
+                    s.recent_runs.insert(0, report.to_run_record());
+                    s.recent_runs.truncate(20);
                     if let Some(e) = &report.error {
                         s.push_log(e.clone());
                     }

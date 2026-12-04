@@ -1,8 +1,11 @@
 //! SQLite 缓存（对齐 Python src/storage/cache.py）。
 //!
-//! 三表 schema 与 Python 版完全兼容（老库直接可用）：
+//! 基础三表 schema 与 Python 版完全兼容（老库直接可用）：
 //! - pieces_cache / reseed_history / dead_torrents
 //! - reseed_history 唯一索引首次升级先去重（老库兼容）
+//!
+//! 另有 Rust 版新增的 run_history（每轮辅种摘要，只追加），
+//! 老库打开时自动建表，不影响 Python 版已有表。
 //!
 //! Python 版每操作开新连接（aiosqlite.connect per call）；Rust 版持有单个
 //! Mutex<Connection>——语义等价（SQLite 串行写），且免每次连接开销。
@@ -14,6 +17,31 @@ use rusqlite::Connection;
 
 pub struct TorrentCache {
     conn: Mutex<Connection>,
+}
+
+/// 运行历史保留条数：只保留最近 200 轮，避免长期运行无限增长。
+const RUN_HISTORY_KEEP: i64 = 200;
+
+/// 单轮辅种摘要（run_history 一行）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunRecord {
+    pub id: i64,
+    /// 本轮开始时刻（本地时间，YYYY-MM-DD HH:MM:SS）。
+    pub started_at: String,
+    /// 本轮结束时刻（本地时间，HH:MM:SS）。
+    pub finished_at: String,
+    /// scheduled / manual。
+    pub trigger: String,
+    /// copy / hardlink 等运行模式。
+    pub mode: String,
+    pub dry_run: bool,
+    pub total_torrents: u64,
+    pub matched: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub dead: u64,
+    pub duration_secs: f64,
+    pub error: Option<String>,
 }
 
 impl TorrentCache {
@@ -75,7 +103,24 @@ impl TorrentCache {
                 last_dead_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (site_name, torrent_id)
             );
-            CREATE INDEX IF NOT EXISTS idx_dead_first ON dead_torrents(first_dead_at);",
+            CREATE INDEX IF NOT EXISTS idx_dead_first ON dead_torrents(first_dead_at);
+            CREATE TABLE IF NOT EXISTS run_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at TEXT NOT NULL,
+                finished_at TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                dry_run INTEGER NOT NULL DEFAULT 0,
+                total_torrents INTEGER NOT NULL DEFAULT 0,
+                matched INTEGER NOT NULL DEFAULT 0,
+                succeeded INTEGER NOT NULL DEFAULT 0,
+                failed INTEGER NOT NULL DEFAULT 0,
+                dead INTEGER NOT NULL DEFAULT 0,
+                duration_secs REAL NOT NULL DEFAULT 0,
+                error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_run_history_started
+            ON run_history(started_at DESC);",
         )?;
         // 唯一索引首次升级：先去重（对齐 Python 首次升级逻辑）
         let exists: bool = conn.query_row(
@@ -133,6 +178,75 @@ impl TorrentCache {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// 追加一轮运行摘要，返回自增 id。
+    pub fn insert_run(&self, run: &RunRecord) -> anyhow::Result<i64> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO run_history (
+                started_at, finished_at, trigger, mode, dry_run,
+                total_torrents, matched, succeeded, failed, dead,
+                duration_secs, error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                run.started_at,
+                run.finished_at,
+                run.trigger,
+                run.mode,
+                run.dry_run as i64,
+                run.total_torrents as i64,
+                run.matched as i64,
+                run.succeeded as i64,
+                run.failed as i64,
+                run.dead as i64,
+                run.duration_secs,
+                run.error,
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        // 只保留最近 RUN_HISTORY_KEEP 条；单表很小，NOT IN 子查询足够。
+        conn.execute(
+            "DELETE FROM run_history WHERE id NOT IN (
+                SELECT id FROM run_history ORDER BY id DESC LIMIT ?
+            )",
+            [RUN_HISTORY_KEEP],
+        )?;
+        Ok(id)
+    }
+
+    /// 最近若干轮，按时间从新到旧。
+    pub fn recent_runs(&self, limit: usize) -> anyhow::Result<Vec<RunRecord>> {
+        let limit = limit.clamp(1, 500) as i64;
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, started_at, finished_at, trigger, mode, dry_run,
+                    total_torrents, matched, succeeded, failed, dead,
+                    duration_secs, error
+             FROM run_history ORDER BY id DESC LIMIT ?",
+        )?;
+        let rows = stmt.query_map([limit], |row| {
+            Ok(RunRecord {
+                id: row.get(0)?,
+                started_at: row.get(1)?,
+                finished_at: row.get(2)?,
+                trigger: row.get(3)?,
+                mode: row.get(4)?,
+                dry_run: row.get::<_, i64>(5)? != 0,
+                total_torrents: row.get::<_, i64>(6)?.max(0) as u64,
+                matched: row.get::<_, i64>(7)?.max(0) as u64,
+                succeeded: row.get::<_, i64>(8)?.max(0) as u64,
+                failed: row.get::<_, i64>(9)?.max(0) as u64,
+                dead: row.get::<_, i64>(10)?.max(0) as u64,
+                duration_secs: row.get(11)?,
+                error: row.get(12)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     /// 批量查询文件级解析缓存（path + mtime + size 完全一致才算命中）。
@@ -434,5 +548,70 @@ mod tests {
         let cache = TorrentCache::open(&db).unwrap();
         let uncached = cache.filter_uncached(&["x".into()]).unwrap();
         assert!(uncached.is_empty());
+    }
+
+    #[test]
+    fn run_history_roundtrip_and_limit() {
+        let db = tmp_db("run_history");
+        let cache = TorrentCache::open(&db).unwrap();
+        for i in 0..3 {
+            let id = cache
+                .insert_run(&RunRecord {
+                    id: 0,
+                    started_at: format!("2026-12-04 09:0{i}:00"),
+                    finished_at: format!("09:0{i}:30"),
+                    trigger: if i == 2 { "manual" } else { "scheduled" }.into(),
+                    mode: "copy".into(),
+                    dry_run: i == 1,
+                    total_torrents: 100 + i,
+                    matched: 10 + i,
+                    succeeded: 5 + i,
+                    failed: i,
+                    dead: 2,
+                    duration_secs: 12.5 + i as f64,
+                    error: None,
+                })
+                .unwrap();
+            assert_eq!(id, i as i64 + 1);
+        }
+        // 重开连接验证落盘
+        drop(cache);
+        let cache = TorrentCache::open(&db).unwrap();
+        let recent = cache.recent_runs(2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].started_at, "2026-12-04 09:02:00");
+        assert_eq!(recent[0].trigger, "manual");
+        assert_eq!(recent[0].total_torrents, 102);
+        assert_eq!(recent[1].started_at, "2026-12-04 09:01:00");
+        assert!(recent[1].dry_run);
+    }
+
+    #[test]
+    fn run_history_keeps_latest_200() {
+        let db = tmp_db("run_history_limit");
+        let cache = TorrentCache::open(&db).unwrap();
+        for i in 0..205 {
+            cache
+                .insert_run(&RunRecord {
+                    id: 0,
+                    started_at: format!("2026-12-04 10:{i:02}:00"),
+                    finished_at: "10:00:01".into(),
+                    trigger: "scheduled".into(),
+                    mode: "copy".into(),
+                    dry_run: false,
+                    total_torrents: i,
+                    matched: 0,
+                    succeeded: 0,
+                    failed: 0,
+                    dead: 0,
+                    duration_secs: 1.0,
+                    error: None,
+                })
+                .unwrap();
+        }
+        let rows = cache.recent_runs(500).unwrap();
+        assert_eq!(rows.len(), 200);
+        assert_eq!(rows[0].started_at, "2026-12-04 10:204:00");
+        assert_eq!(rows[199].started_at, "2026-12-04 10:05:00");
     }
 }
