@@ -51,7 +51,7 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 
 ## 当前状态与下一步
 
-- 版本与门禁：最新 release 为 `v0.2.3`；本轮最终 CI run `47254557955` 的格式、Linux 核心测试、Windows 全量测试 + clippy + release 构建三组任务全部通过（功能提交的 run `47253551230` 也通过）。109 测试全绿，clippy 0 警告；`sh-core + sh-engine` 行覆盖率 70.97%（`sh-app` 未纳入，见 `docs/COVERAGE-2026-12-04.md`）。
+- 版本与门禁：最新 release 为 `v0.2.3`；功能提交的 CI run `47253551230` 与测试隔离修复提交的 CI 均已通过（格式、Linux 核心测试、Windows 全量测试 + clippy + release 构建三组；最新状态以 `gh run list` 为准）。109 测试全绿，clippy 0 警告；`sh-core + sh-engine` 行覆盖率 70.97%（`sh-app` 未纳入，见 `docs/COVERAGE-2026-12-04.md`）。
 - 已完成：三阶段引擎、CLI、首启向导、设置页、托盘、文件日志、周报、死站检测；2026-12-04 GUI 收口（日志自动跟随+可拖滚动条、猎犬 exe 图标、单实例、关闭到托盘、托盘菜单、悬停状态、单击/双击打开、暂停/恢复调度）；运行历史（`run_history` 最近 200 轮，仪表盘“最近”与“历史”页）；首次收进托盘提示（只提示一次，exe 版本资源同步）。
 - 最近实跑：2026-12-02 qB 5.3.0 真实配置扫描 42,608 / 匹配 524 / 成功 42 / 失败 33（其中 28 个 sbpt 账号停用），总耗时 30 分 49 秒；详见 `docs/REALRUN-2026-12-02.md`。
 - 移植遗留：无（qB 5.x 与 CookieCloud 均已真机验证）。后续功能按 `docs/ROADMAP-2026-12-04.md` 推进：日志面板操作、发布收尾。
