@@ -1285,7 +1285,38 @@ impl Dashboard {
 
 #[cfg(test)]
 mod tests {
-    use super::RunState;
+    use std::sync::{Arc, Mutex};
+
+    use gpui::{point, px, size, AppContext, ScrollHandle, TestAppContext};
+    use sh_core::cache::RunRecord;
+    use sh_engine::scheduler::SiteCycleSummary;
+
+    use super::{Dashboard, GuiAction, Page, RunState};
+    use crate::config_store::ConfigStore;
+    use crate::log_panel::LogPanelState;
+    use crate::text_input::TextInput;
+
+    fn temp_config_store(tag: &str) -> (Arc<ConfigStore>, std::path::PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sh_dash_{tag}_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.yaml");
+        let sites = dir.join("sites.yaml");
+        std::fs::write(
+            &config,
+            "downloader:\n  type: qbittorrent\n  host: 127.0.0.1\n  port: 8080\nglobal:\n  concurrency: 20\n  batch_size: 100\n  mode: pieces_hash\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &sites,
+            "sites:\n  - name: 测试站\n    url: https://example.test\n    passkey: abc\n    enabled: true\n  - name: 停用站\n    url: https://off.test\n    passkey: x\n    enabled: false\n",
+        )
+        .unwrap();
+        (Arc::new(ConfigStore::new(&config, &sites)), dir)
+    }
 
     #[test]
     fn log_seq_keeps_advancing_after_ring_buffer_is_full() {
@@ -1296,5 +1327,143 @@ mod tests {
         assert_eq!(state.log_lines.len(), 400);
         assert_eq!(state.log_seq, 450);
         assert_eq!(state.log_lines.last().map(String::as_str), Some("line 449"));
+    }
+
+    #[test]
+    fn ring_buffer_keeps_exactly_400_lines_at_boundary() {
+        let mut state = RunState::default();
+        for index in 0..400 {
+            state.push_log(format!("line {index}"));
+        }
+        assert_eq!(state.log_lines.len(), 400);
+        assert_eq!(state.log_lines.first().map(String::as_str), Some("line 0"));
+
+        state.push_log("line 400".into());
+        assert_eq!(state.log_lines.len(), 400);
+        assert_eq!(state.log_lines.first().map(String::as_str), Some("line 1"));
+        assert_eq!(state.log_lines.last().map(String::as_str), Some("line 400"));
+    }
+
+    #[test]
+    fn cancel_flag_reuses_the_same_atomic() {
+        let mut state = RunState::default();
+        let first = state.cancel_flag();
+        let second = state.cancel_flag();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        assert!(!first.load(std::sync::atomic::Ordering::SeqCst));
+
+        first.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(state
+            .cancel_flag()
+            .load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[gpui::test]
+    fn dashboard_renders_pages_and_handles_site_and_log_actions(cx: &mut TestAppContext) {
+        let (store, dir) = temp_config_store("render");
+        let cx = cx.add_empty_window();
+
+        let record = RunRecord {
+            started_at: "2026-12-07 20:00:00".into(),
+            finished_at: "20:31:00".into(),
+            trigger: "manual".into(),
+            mode: "copy".into(),
+            total_torrents: 42_608,
+            matched: 524,
+            succeeded: 42,
+            failed: 33,
+            dead: 118,
+            duration_secs: 1_849.0,
+            ..RunRecord::default()
+        };
+
+        let state = RunState {
+            scheduler_on: true,
+            total_torrents: 42_608,
+            matched_count: 524,
+            succeeded_count: 42,
+            failed_count: 33,
+            dead_count: 118,
+            mode: "copy".into(),
+            last_run: "2026-12-07 20:31:00".into(),
+            sites: vec![SiteCycleSummary {
+                name: "测试站".into(),
+                matched: 12,
+                succeeded: 8,
+                failed: 1,
+            }],
+            log_lines: vec!["[阶段1] 开始".into(), "[阶段2] 完成".into()],
+            log_seq: 2,
+            recent_runs: vec![record],
+            ..RunState::default()
+        };
+        let state = Arc::new(Mutex::new(state));
+        let (trigger, mut trigger_rx) = tokio::sync::mpsc::channel(1);
+        let (actions, mut actions_rx) = tokio::sync::mpsc::channel(1);
+        let (tray, _tray_rx) = std::sync::mpsc::channel();
+
+        let dashboard = cx.new(|cx| Dashboard {
+            state: state.clone(),
+            trigger,
+            tray,
+            actions,
+            page: Page::Dashboard,
+            settings: None,
+            config_store: store,
+            picker_open: false,
+            site_names: Vec::new(),
+            log_scroll: ScrollHandle::new(),
+            last_log_seq: 0,
+            log_panel: LogPanelState::default(),
+            log_filter_input: cx.new(|cx| TextInput::new(cx, "过滤日志", "", false)),
+        });
+        let bounds = size(px(1280.), px(800.));
+
+        for page in [Page::Dashboard, Page::History, Page::Settings] {
+            dashboard.update(cx, |dashboard, cx| {
+                dashboard.page = page;
+                cx.notify();
+            });
+            cx.draw(point(px(0.), px(0.)), bounds, |_, _| dashboard.clone());
+        }
+
+        dashboard.update(cx, |dashboard, cx| {
+            dashboard.toggle_picker(cx);
+            assert!(dashboard.picker_open);
+            assert_eq!(dashboard.site_names, vec!["测试站".to_string()]);
+
+            dashboard.toggle_site("测试站", cx);
+            dashboard.toggle_site("另一个站", cx);
+            assert_eq!(
+                state.lock().unwrap().selected_sites,
+                vec!["测试站".to_string(), "另一个站".to_string()]
+            );
+
+            dashboard.set_all_sites(true, cx);
+            assert_eq!(
+                state.lock().unwrap().selected_sites,
+                vec!["测试站".to_string()]
+            );
+            dashboard.set_all_sites(false, cx);
+            assert!(state.lock().unwrap().selected_sites.is_empty());
+
+            dashboard.request_stop(cx);
+            assert!(state.lock().unwrap().cancel.is_some());
+
+            dashboard.toggle_log_follow(cx);
+            assert!(dashboard.log_panel.paused);
+            dashboard.toggle_log_follow(cx);
+            assert!(!dashboard.log_panel.paused);
+
+            dashboard.clear_log_view(cx);
+            assert!(dashboard.log_panel.cleared_after_seq.is_some());
+
+            dashboard.request_run_now();
+            dashboard.request_action(GuiAction::SyncCookies);
+        });
+
+        assert!(trigger_rx.try_recv().is_ok());
+        assert!(matches!(actions_rx.try_recv(), Ok(GuiAction::SyncCookies)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

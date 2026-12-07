@@ -190,4 +190,34 @@ mod tests {
         assert!(text.contains("120/400"));
         assert!(text.chars().count() <= 120);
     }
+
+    #[test]
+    fn status_text_marks_dry_run_and_running_without_total() {
+        let idle = RunState {
+            dry_run: true,
+            scheduler_on: true,
+            ..RunState::default()
+        };
+        assert!(status_text(&idle).contains("空闲（演练）"));
+
+        let running = RunState {
+            running: true,
+            scheduler_on: true,
+            ..RunState::default()
+        };
+        assert!(status_text(&running).contains("辅种中（定时）"));
+    }
+
+    #[test]
+    fn status_text_manual_idle_and_long_last_run_truncation() {
+        assert!(status_text(&RunState::default()).contains("空闲（手动）"));
+
+        let state = RunState {
+            last_run: "长".repeat(200),
+            ..RunState::default()
+        };
+        let text = status_text(&state);
+        assert_eq!(text.chars().count(), 120);
+        assert!(text.ends_with("..."));
+    }
 }

@@ -656,4 +656,14 @@ mod tests {
         // 越界下标按末尾处理，不 panic
         assert_eq!(mask_index(content, &mask, 999), mask.len());
     }
+
+    #[test]
+    fn mask_index_handles_empty_and_short_mask() {
+        assert_eq!(mask_index("", "", 0), 0);
+        assert_eq!(mask_index("密码", "", 3), 0);
+        // 遮罩串比内容短时，只能落到遮罩末尾。
+        assert_eq!(mask_index("abcdef", "••", 5), "••".len());
+        // 非字符边界的字节下标向下取整到前一个字符边界。
+        assert_eq!(mask_index("密码", "••", 1), 0);
+    }
 }

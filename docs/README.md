@@ -31,6 +31,8 @@
 - [AUDIT-REPORT-2026-12-04-R6.md](AUDIT-REPORT-2026-12-04-R6.md) — 日志面板增量审计（问题已修复，数字为当轮快照）
 - [AUDIT-REPORT-2026-12-04-R7.md](AUDIT-REPORT-2026-12-04-R7.md) — R6 修复后复审（无新增阻断项）
 - [AUDIT-REPORT-2026-12-07.md](AUDIT-REPORT-2026-12-07.md) — v0.2.5 站点配置修复审计（含复审结论）
+- [AUDIT-REPORT-2026-12-07-R1.md](AUDIT-REPORT-2026-12-07-R1.md) — sh-app 测试覆盖增量审计（含覆盖率口径修正）
+- [AUDIT-REPORT-2026-12-07-R2.md](AUDIT-REPORT-2026-12-07-R2.md) — R1 修复后复审（无高/中优先级遗留）
 - [COVERAGE-2026-12-04.md](COVERAGE-2026-12-04.md) — 上一轮生产口径行覆盖率快照（核心两层 80.31%）
 - [GUI-FIX-2026-11-16.md](GUI-FIX-2026-11-16.md) — 早期 GPUI 适配记录
 - [CONFIG-FIX-2026-11-17.md](CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 修复

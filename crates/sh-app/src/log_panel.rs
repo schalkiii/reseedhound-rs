@@ -281,4 +281,26 @@ mod tests {
         assert_eq!(name, expected);
         assert_eq!(path.parent(), Some(Path::new("logs")));
     }
+
+    #[test]
+    fn filter_is_empty_ignores_whitespace() {
+        let mut panel = LogPanelState::default();
+        assert!(panel.filter_is_empty());
+        panel.filter = "   ".into();
+        assert!(panel.filter_is_empty());
+        panel.filter = " error ".into();
+        assert!(!panel.filter_is_empty());
+    }
+
+    #[test]
+    fn numbered_path_handles_extension_and_extensionless_paths() {
+        assert_eq!(
+            numbered_path(Path::new("logs/gui-log.txt"), 2),
+            PathBuf::from("logs/gui-log-2.txt")
+        );
+        assert_eq!(
+            numbered_path(Path::new("logs/gui-log"), 3),
+            PathBuf::from("logs/gui-log-3")
+        );
+    }
 }

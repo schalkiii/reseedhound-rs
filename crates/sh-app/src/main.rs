@@ -707,3 +707,64 @@ fn leading_u64(s: &str) -> u64 {
         .parse()
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::{apply_progress_line, leading_u64, RunState};
+
+    fn state() -> Arc<Mutex<RunState>> {
+        Arc::new(Mutex::new(RunState::default()))
+    }
+
+    fn snapshot(state: &Arc<Mutex<RunState>>) -> (String, u64, u64) {
+        let state = state.lock().unwrap();
+        (
+            state.progress_label.clone(),
+            state.progress_done,
+            state.progress_total,
+        )
+    }
+
+    #[test]
+    fn leading_u64_reads_digits_and_ignores_suffixes() {
+        assert_eq!(leading_u64("5000/41903（缓存命中 0）"), 5000);
+        assert_eq!(leading_u64("123abc"), 123);
+        assert_eq!(leading_u64("abc"), 0);
+        assert_eq!(leading_u64(""), 0);
+    }
+
+    #[test]
+    fn progress_lines_update_each_pipeline_phase() {
+        for (line, label, done, total) in [
+            (
+                "[阶段1] 解析进度 5000/41903（缓存命中 0）",
+                "阶段1 解析",
+                5000,
+                41903,
+            ),
+            ("[阶段2] 站点进度 1/65 · 站点名", "阶段2 查询", 1, 65),
+            ("[阶段3] 进度 50/4248 颗种子", "阶段3 添加", 50, 4248),
+        ] {
+            let state = state();
+            apply_progress_line(&state, line);
+            assert_eq!(snapshot(&state), (label.to_string(), done, total));
+        }
+    }
+
+    #[test]
+    fn progress_line_ignores_unknown_or_zero_total_lines() {
+        let state = state();
+        {
+            let mut state = state.lock().unwrap();
+            state.progress_label = "保持".into();
+            state.progress_done = 7;
+            state.progress_total = 9;
+        }
+        apply_progress_line(&state, "没有阶段标记的普通日志");
+        apply_progress_line(&state, "[阶段1] 解析进度 1/0");
+        apply_progress_line(&state, "[阶段1] 解析进度 1/");
+        assert_eq!(snapshot(&state), ("保持".to_string(), 7, 9));
+    }
+}

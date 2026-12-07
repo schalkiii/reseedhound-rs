@@ -949,6 +949,7 @@ impl Render for SettingsPage {
                     .child(
                         div()
                             .id("settings-save")
+                            .debug_selector(|| "settings-save".to_string())
                             .px_5()
                             .py_1p5()
                             .rounded_md()
@@ -965,5 +966,85 @@ impl Render for SettingsPage {
                             ),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::{point, px, size, AppContext, TestAppContext};
+
+    use super::{SettingsPage, Tab};
+    use crate::config_store::ConfigStore;
+
+    fn temp_store(tag: &str) -> (Arc<ConfigStore>, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("系统时间应晚于 UNIX_EPOCH")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sh_settings_{tag}_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.yaml");
+        let sites = dir.join("sites.yaml");
+        std::fs::write(
+            &config,
+            "downloader:\n  type: qbittorrent\n  host: 127.0.0.1\n  port: 8080\n  torrent_dir: /data/torrents\nglobal:\n  concurrency: 20\n  batch_size: 100\n  mode: pieces_hash\nscheduler:\n  enabled: true\n  interval_minutes: 360\n  run_on_start: true\n",
+        )
+        .unwrap();
+        std::fs::write(&sites, "sites: []\n").unwrap();
+        (Arc::new(ConfigStore::new(&config, &sites)), dir)
+    }
+
+    #[gpui::test]
+    fn settings_page_loads_forms_and_saves_every_section(cx: &mut TestAppContext) {
+        let (store, dir) = temp_store("save_all");
+        let page = cx.new(|cx| SettingsPage::new(store, cx));
+
+        page.update(cx, |page, cx| {
+            assert!(page.tab == Tab::Downloader);
+            assert_eq!(page.dl_port.read(cx).value(), "8080");
+            assert!(page.sched_enabled);
+
+            page.dl_port
+                .update(cx, |input, cx| input.set_value("9090", cx));
+            page.sched_interval
+                .update(cx, |input, cx| input.set_value("600", cx));
+            page.glob_concurrency
+                .update(cx, |input, cx| input.set_value("8", cx));
+            page.save_all(cx);
+
+            let (message, ok) = page.status.clone().expect("保存应留下状态消息");
+            assert!(ok, "保存失败：{message}");
+        });
+
+        let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(config.contains("port: 9090"));
+        assert!(config.contains("interval_minutes: 600"));
+        assert!(config.contains("concurrency: 8"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn settings_page_renders_downloader_sites_scheduler_and_notify_tabs(cx: &mut TestAppContext) {
+        let (store, dir) = temp_store("render_tabs");
+        let cx = cx.add_empty_window();
+        let page = cx.new(|cx| SettingsPage::new(store, cx));
+        let bounds = size(px(1280.), px(800.));
+
+        for tab in [Tab::Downloader, Tab::Sites, Tab::Scheduler, Tab::Notify] {
+            page.update(cx, |page, cx| {
+                page.tab = tab;
+                cx.notify();
+            });
+            cx.draw(point(px(0.), px(0.)), bounds, |_, _| page.clone());
+            assert!(
+                cx.debug_bounds("settings-save").is_some(),
+                "保存按钮应参与布局"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1488,4 +1488,322 @@ sites:
         );
         assert_eq!(store.scheduler_settings().unwrap(), (true, 15.0, false));
     }
+
+    // ---------- 配置读写分支：默认值、可选字段、错误拒写 ----------
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("系统时间应晚于 UNIX_EPOCH")
+            .as_nanos();
+        std::env::temp_dir().join(format!("sh_cfgstore_{}_{tag}_{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn init_from_example_writes_missing_templates_without_overwrite() {
+        let dir = unique_dir("init");
+        let config = dir.join("config.yaml");
+        let sites = dir.join("sites.yaml");
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ConfigStore::new(&config, &sites);
+
+        store.init_from_example().unwrap();
+        assert!(std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("downloader:"));
+        assert!(std::fs::read_to_string(&sites).unwrap().contains("sites:"));
+
+        std::fs::write(&config, "# 自定义配置\n").unwrap();
+        store.init_from_example().unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "# 自定义配置\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downloader_defaults_and_optional_flags_roundtrip() {
+        let store = tmp_store(
+            "dlopts",
+            "downloader:\n  tag: keep-me\n  skip_hash_check: true\n  auto_start: false\n",
+            "sites: []\n",
+        );
+        let form = DownloaderForm {
+            dl_type: " ".into(),
+            host: "  h  ".into(),
+            port: " ".into(),
+            username: "u".into(),
+            password: "p".into(),
+            torrent_dir: " D:/dl ".into(),
+            tag: "   ".into(),
+            skip_hash_check: Some(false),
+            auto_start: Some(true),
+        };
+        store.save_downloader(&form).unwrap();
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&store.read_config_text().unwrap()).unwrap();
+        let dl = &parsed["downloader"];
+        assert_eq!(dl["type"].as_str(), Some(defaults::DL_TYPE));
+        assert_eq!(dl["host"].as_str(), Some("h"));
+        assert_eq!(dl["port"].as_u64(), Some(u64::from(defaults::DL_PORT)));
+        assert_eq!(dl["username"].as_str(), Some("u"));
+        assert_eq!(dl["password"].as_str(), Some("p"));
+        assert_eq!(dl["torrent_dir"].as_str(), Some("D:/dl"));
+        // 空 tag 表示“不改动”，保留磁盘上的旧值。
+        assert_eq!(dl["tag"].as_str(), Some("keep-me"));
+        assert_eq!(dl["skip_hash_check"].as_bool(), Some(false));
+        assert_eq!(dl["auto_start"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn scheduler_rejects_non_positive_or_non_finite_interval() {
+        let store = tmp_store(
+            "schedbad",
+            "scheduler:\n  enabled: true\n  interval_minutes: 15\n",
+            "sites: []\n",
+        );
+        let before = store.read_config_text().unwrap();
+        for interval in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                store.save_scheduler(true, interval, true).is_err(),
+                "interval {interval} 应被拒绝"
+            );
+            assert_eq!(store.read_config_text().unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn global_rejects_zero_and_unknown_mode() {
+        let store = tmp_store("globalbad", "global:\n  mode: pieces_hash\n", "sites: []\n");
+        let before = store.read_config_text().unwrap();
+        assert!(store.save_global(0, 100, "pieces_hash").is_err());
+        assert!(store.save_global(20, 0, "pieces_hash").is_err());
+        assert!(store.save_global(20, 100, "unknown").is_err());
+        assert_eq!(store.read_config_text().unwrap(), before);
+
+        store.save_global(20, 100, "both").unwrap();
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&store.read_config_text().unwrap()).unwrap();
+        assert_eq!(parsed["global"]["concurrency"].as_u64(), Some(20));
+        assert_eq!(parsed["global"]["batch_size"].as_u64(), Some(100));
+        assert_eq!(parsed["global"]["mode"].as_str(), Some("both"));
+    }
+
+    #[test]
+    fn feishu_block_created_and_updated_in_place() {
+        let store = tmp_store("feishu", "global:\n  mode: pieces_hash\n", "sites: []\n");
+        let first = FeishuForm {
+            webhook_url: "https://open.feishu.cn/hook/x".into(),
+            secret: "s1".into(),
+        };
+        store.save_feishu(&first).unwrap();
+        assert_eq!(
+            store.load_feishu_form().unwrap().webhook_url,
+            first.webhook_url
+        );
+        let text = store.read_config_text().unwrap();
+        assert_eq!(text.matches("notify:").count(), 1);
+        assert_eq!(text.matches("feishu:").count(), 1);
+
+        let second = FeishuForm {
+            webhook_url: "https://other".into(),
+            secret: String::new(),
+        };
+        store.save_feishu(&second).unwrap();
+        let loaded = store.load_feishu_form().unwrap();
+        assert_eq!(loaded.webhook_url, "https://other");
+        assert_eq!(loaded.secret, "");
+    }
+
+    #[test]
+    fn cookiecloud_roundtrip_keeps_numeric_password_as_string() {
+        let store = tmp_store(
+            "cookiecloud",
+            "global:\n  mode: pieces_hash\n",
+            "sites: []\n",
+        );
+        let form = CookieCloudForm {
+            enabled: true,
+            url: "http://127.0.0.1:8082/cookie".into(),
+            uuid: "uuid-1".into(),
+            password: "1357924".into(),
+        };
+        store.save_cookiecloud(&form).unwrap();
+        let loaded = store.load_cookiecloud_form().unwrap();
+        assert!(loaded.enabled);
+        assert_eq!(loaded.url, form.url);
+        assert_eq!(loaded.uuid, form.uuid);
+        assert_eq!(loaded.password, form.password);
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&store.read_config_text().unwrap()).unwrap();
+        assert_eq!(parsed["cookiecloud"]["password"].as_str(), Some("1357924"));
+    }
+
+    #[test]
+    fn jackett_roundtrip_and_invalid_numbers_are_rejected() {
+        let store = tmp_store(
+            "jackett",
+            "jackett:\n  enabled: false\n  url: http://old\n  api_key: old\n  concurrency: 5\n  timeout: 30\n",
+            "sites: []\n",
+        );
+        let form = JackettForm {
+            enabled: true,
+            url: "http://localhost:9117".into(),
+            api_key: "key".into(),
+            concurrency: "8".into(),
+            timeout: "12.5".into(),
+        };
+        store.save_jackett(&form).unwrap();
+        let loaded = store.load_jackett_form().unwrap();
+        assert!(loaded.enabled);
+        assert_eq!(loaded.url, form.url);
+        assert_eq!(loaded.api_key, form.api_key);
+        assert_eq!(loaded.concurrency, "8");
+        assert_eq!(loaded.timeout, "12.5");
+
+        let before = store.read_config_text().unwrap();
+        for (concurrency, timeout) in [
+            ("abc", "12.5"),
+            ("8", "abc"),
+            ("8", "0"),
+            ("8", "NaN"),
+            ("8", "inf"),
+        ] {
+            let bad = JackettForm {
+                enabled: true,
+                url: form.url.clone(),
+                api_key: form.api_key.clone(),
+                concurrency: concurrency.into(),
+                timeout: timeout.into(),
+            };
+            assert!(
+                store.save_jackett(&bad).is_err(),
+                "concurrency={concurrency} timeout={timeout} 应被拒绝"
+            );
+            assert_eq!(store.read_config_text().unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn log_form_defaults_and_roundtrip() {
+        let store = tmp_store("log", "global:\n  mode: pieces_hash\n", "sites: []\n");
+        assert_eq!(
+            store.load_log_form().unwrap(),
+            ("INFO".to_string(), "logs/reseed.log".to_string())
+        );
+        store.save_log("DEBUG", "logs/gui.log").unwrap();
+        assert_eq!(
+            store.load_log_form().unwrap(),
+            ("DEBUG".to_string(), "logs/gui.log".to_string())
+        );
+    }
+
+    #[test]
+    fn load_forms_use_engine_defaults_when_blocks_are_missing() {
+        let store = tmp_store(
+            "loaddefaults",
+            "global:\n  mode: pieces_hash\n",
+            "sites: []\n",
+        );
+        let dl = store.load_downloader_form().unwrap();
+        assert_eq!(dl.dl_type, defaults::DL_TYPE);
+        assert_eq!(dl.port, defaults::DL_PORT.to_string());
+        assert_eq!(dl.username, defaults::DL_USERNAME);
+        assert_eq!(dl.skip_hash_check, None);
+        assert_eq!(dl.auto_start, None);
+
+        let feishu = store.load_feishu_form().unwrap();
+        assert_eq!(feishu.webhook_url, "");
+        assert_eq!(feishu.secret, "");
+
+        let cc = store.load_cookiecloud_form().unwrap();
+        assert!(!cc.enabled);
+
+        let jackett = store.load_jackett_form().unwrap();
+        assert!(!jackett.enabled);
+        assert_eq!(jackett.concurrency, "5");
+        assert_eq!(jackett.timeout, "30");
+    }
+
+    #[test]
+    fn save_sites_clears_optional_api_fields() {
+        let sites = "sites:\n  - name: siteA\n    url: https://a.com\n    passkey: pk\n    api_key: old\n    api_url: https://a/api\n    enabled: true\n";
+        let store = tmp_store("clearsites", "downloader:\n  host: h\n", sites);
+        let mut forms = store.load_sites_form().unwrap();
+        forms[0].api_key.clear();
+        forms[0].api_url.clear();
+        store.save_sites(&forms).unwrap();
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&store.read_sites_text().unwrap()).unwrap();
+        let entry = &parsed["sites"][0];
+        assert_eq!(entry["api_key"].as_str(), None);
+        assert_eq!(entry["api_url"].as_str(), None);
+        assert_eq!(entry["passkey"].as_str(), Some("pk"));
+        assert_eq!(entry["url"].as_str(), Some("https://a.com"));
+    }
+
+    #[test]
+    fn remove_site_field_missing_site_or_field_is_noop() {
+        let source = "sites:\n- name: a\n  url: https://a\n";
+        assert_eq!(remove_site_field(source, "missing", "api_key"), source);
+        assert_eq!(remove_site_field(source, "a", "api_key"), source);
+    }
+
+    #[test]
+    fn append_site_expands_inline_null_and_mapping() {
+        for input in ["sites: null\n", "sites: ~\n", "sites: {}\n"] {
+            let next = append_site(input, "siteC", "https://c.com", "pk", true);
+            ensure_valid_sites(&next).unwrap();
+            let parsed: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
+            assert_eq!(
+                parsed["sites"].as_sequence().unwrap().len(),
+                1,
+                "input={input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn upsert_section_expands_inline_empty_block() {
+        for input in ["downloader: {}\n", "downloader: null\n", "downloader: ~\n"] {
+            let next = upsert_section_field(input, "downloader", "host", "h");
+            let parsed: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
+            assert_eq!(
+                parsed["downloader"]["host"].as_str(),
+                Some("h"),
+                "input={input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_yaml_and_wrong_types_are_rejected() {
+        assert!(ensure_valid_yaml("sites: [\n").is_err());
+        assert!(ensure_valid_config("downloader:\n  port: not-a-port\n").is_err());
+        assert!(ensure_valid_sites("sites: not-a-list\n").is_err());
+    }
+
+    #[test]
+    fn scheduler_defaults_when_block_is_missing() {
+        let store = tmp_store(
+            "scheddefaults",
+            "global:\n  mode: pieces_hash\n",
+            "sites: []\n",
+        );
+        assert_eq!(
+            store.scheduler_settings().unwrap(),
+            (
+                defaults::SCHEDULER_ENABLED,
+                defaults::SCHEDULER_INTERVAL_MINUTES,
+                defaults::SCHEDULER_RUN_ON_START
+            )
+        );
+        store.set_scheduler_enabled(false).unwrap();
+        assert_eq!(
+            store.scheduler_settings().unwrap(),
+            (
+                false,
+                defaults::SCHEDULER_INTERVAL_MINUTES,
+                defaults::SCHEDULER_RUN_ON_START
+            )
+        );
+    }
 }

@@ -105,3 +105,24 @@ pub fn status_badge(running: bool, scheduler_on: bool) -> (&'static str, Rgba) {
         ("手动", TEXT_DIM)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_dot_prioritizes_failure_then_success_then_match() {
+        assert_eq!(status_dot(1, 2, 3), ("●", RED));
+        assert_eq!(status_dot(0, 2, 3), ("●", GREEN));
+        assert_eq!(status_dot(0, 0, 3), ("●", YELLOW));
+        assert_eq!(status_dot(0, 0, 0), ("○", TEXT_FAINT));
+    }
+
+    #[test]
+    fn status_badge_prefers_running_over_scheduler() {
+        assert_eq!(status_badge(true, true), ("运行中", BLUE));
+        assert_eq!(status_badge(true, false), ("运行中", BLUE));
+        assert_eq!(status_badge(false, true), ("调度待机", GREEN));
+        assert_eq!(status_badge(false, false), ("手动", TEXT_DIM));
+    }
+}

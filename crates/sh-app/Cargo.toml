@@ -34,3 +34,7 @@ windows-sys = { version = "0.61", features = [
 
 [build-dependencies]
 embed-resource = "3"
+
+[dev-dependencies]
+# 仅测试构建启用 GPUI 的 TestAppContext；正常运行不引入测试平台。
+gpui = { version = "0.2", features = ["test-support"] }

@@ -351,3 +351,80 @@ impl Render for SetupWizard {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::{point, px, size, AppContext, TestAppContext};
+
+    use super::SetupWizard;
+    use crate::config_store::ConfigStore;
+
+    fn temp_store(tag: &str) -> (Arc<ConfigStore>, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sh_wizard_{tag}_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.yaml");
+        let sites = dir.join("sites.yaml");
+        std::fs::write(
+            &config,
+            "downloader:\n  type: qbittorrent\n  host: 127.0.0.1\n  port: 8080\nglobal:\n  concurrency: 20\n  batch_size: 100\n  mode: pieces_hash\n",
+        )
+        .unwrap();
+        std::fs::write(&sites, "sites: []\n").unwrap();
+        (Arc::new(ConfigStore::new(&config, &sites)), dir)
+    }
+
+    #[gpui::test]
+    fn wizard_renders_both_steps_and_saves_downloader_and_first_site(cx: &mut TestAppContext) {
+        let (store, dir) = temp_store("save");
+        let cx = cx.add_empty_window();
+        let wizard = cx.new(|cx| SetupWizard::new(store, Box::new(|_, _| {}), cx));
+        let bounds = size(px(1100.), px(760.));
+
+        for step in [1_u8, 2, 3] {
+            wizard.update(cx, |wizard, cx| {
+                wizard.step = step;
+                cx.notify();
+            });
+            cx.draw(point(px(0.), px(0.)), bounds, |_, _| wizard.clone());
+        }
+
+        wizard.update(cx, |wizard, cx| {
+            wizard
+                .dl_port
+                .update(cx, |input, cx| input.set_value("9090", cx));
+            wizard
+                .dl_dir
+                .update(cx, |input, cx| input.set_value("/data/torrents", cx));
+            wizard
+                .site_name
+                .update(cx, |input, cx| input.set_value("测试站", cx));
+            wizard
+                .site_url
+                .update(cx, |input, cx| input.set_value("https://example.test", cx));
+            wizard
+                .site_passkey
+                .update(cx, |input, cx| input.set_value("passkey-abc", cx));
+        });
+        wizard.update_in(cx, |wizard, window, cx| {
+            wizard.save_and_finish(window, cx);
+        });
+        wizard.update(cx, |wizard, _cx| {
+            assert!(wizard.error.is_none(), "{:?}", wizard.error);
+        });
+
+        let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(config.contains("port: 9090"));
+        assert!(config.contains("/data/torrents"));
+        let sites = std::fs::read_to_string(dir.join("sites.yaml")).unwrap();
+        assert!(sites.contains("测试站"));
+        assert!(sites.contains("passkey-abc"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
