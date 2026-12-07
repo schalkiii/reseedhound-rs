@@ -2,7 +2,7 @@
 //!
 //! 流程（三步）：
 //! 1. 欢迎 + 下载器（qBittorrent/Transmission 地址、账号、种子目录）
-//! 2. 站点（名称 / url / passkey，至少一个，可跳过稍后在设置页补）
+//! 2. 站点（名称 / url / passkey 或 api_key，至少一个，可跳过稍后在设置页补）
 //! 3. 完成 → 写盘 → 通知主进程启动调度与仪表盘
 //!
 //! 设计原则：不退出、不弹系统对话框；全部在 GPUI 窗口内完成。
@@ -37,6 +37,7 @@ pub struct SetupWizard {
     site_name: Entity<TextInput>,
     site_url: Entity<TextInput>,
     site_passkey: Entity<TextInput>,
+    site_api_key: Entity<TextInput>,
     /// 错误提示（保存失败时显示）
     error: Option<String>,
     /// 完成回调（主流程切换到仪表盘）：签名对齐 EventEmitter 用法，
@@ -68,6 +69,7 @@ impl SetupWizard {
             site_name: input("站点名（如 mteam）", "", cx),
             site_url: input("站点主页（如 https://kp.m-team.cc）", "", cx),
             site_passkey: masked("Passkey（站点控制面板获取）", "", cx),
+            site_api_key: masked("API Key（仅 HDArea 等 API 站点）", "", cx),
             error: None,
             on_done,
         }
@@ -125,6 +127,7 @@ impl SetupWizard {
                 name: name.trim().to_string(),
                 url: self.site_url.read(cx).value().trim().to_string(),
                 passkey: self.site_passkey.read(cx).value().trim().to_string(),
+                api_key: self.site_api_key.read(cx).value().trim().to_string(),
                 api_url: String::new(),
                 enabled: true,
             };
@@ -227,7 +230,12 @@ impl Render for SetupWizard {
                             Self::field_row(
                                 "Passkey",
                                 &self.site_passkey,
-                                Some("站点控制面板 → 密钥/Passkey；留空跳过，稍后可在设置页补"),
+                                Some("站点控制面板 → 密钥/Passkey；普通站点填这里"),
+                            ),
+                            Self::field_row(
+                                "API Key",
+                                &self.site_api_key,
+                                Some("仅 HDArea 等 API 站点填写；没有就留空"),
                             ),
                         ],
                     }),

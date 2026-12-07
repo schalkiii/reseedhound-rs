@@ -74,6 +74,7 @@ struct SiteRow {
     name: Entity<TextInput>,
     url: Entity<TextInput>,
     passkey: Entity<TextInput>,
+    api_key: Entity<TextInput>,
 }
 
 impl SettingsPage {
@@ -125,11 +126,13 @@ impl SettingsPage {
                 let name = cx.new(|cx| TextInput::new(cx, "站点名", &form.name, false));
                 let url = cx.new(|cx| TextInput::new(cx, "https://…", &form.url, false));
                 let passkey = cx.new(|cx| TextInput::new(cx, "passkey", &form.passkey, true));
+                let api_key = cx.new(|cx| TextInput::new(cx, "API Key", &form.api_key, true));
                 SiteRow {
                     form,
                     name,
                     url,
                     passkey,
+                    api_key,
                 }
             })
             .collect();
@@ -358,6 +361,7 @@ impl SettingsPage {
                 name: row.name.read(cx).value(),
                 url: row.url.read(cx).value(),
                 passkey: row.passkey.read(cx).value(),
+                api_key: row.api_key.read(cx).value(),
                 api_url: row.form.api_url.clone(),
                 enabled: row.form.enabled,
             })
@@ -639,6 +643,15 @@ impl Render for SettingsPage {
                                                     )),
                                             )
                                             .into_any_element(),
+                                        // HDArea 这类 API 站点没有 passkey，凭据在 api_key 列。
+                                        div()
+                                            .pb_1()
+                                            .text_xs()
+                                            .text_color(theme::TEXT_FAINT)
+                                            .child(
+                                                "HDArea 等 API 站点：Passkey 可留空，凭据填 API Key。",
+                                            )
+                                            .into_any_element(),
                                         // 列头（与行内控件同宽，紧凑对齐）
                                         div()
                                             .flex()
@@ -651,6 +664,7 @@ impl Render for SettingsPage {
                                             .child(div().w(px(132.)).child("名称"))
                                             .child(div().flex_1().child("主页"))
                                             .child(div().flex_1().child("Passkey"))
+                                            .child(div().flex_1().child("API Key"))
                                             .child(div().w(px(30.)).child("启用"))
                                             .child(div().w(px(66.)))
                                             .into_any_element(),
@@ -680,6 +694,7 @@ impl Render for SettingsPage {
                                                 .child(div().w(px(132.)).child(row.name.clone()))
                                                 .child(div().flex_1().child(row.url.clone()))
                                                 .child(div().flex_1().child(row.passkey.clone()))
+                                                .child(div().flex_1().child(row.api_key.clone()))
                                                 .child(
                                                     div()
                                                         .id(("site-toggle", idx))
@@ -784,17 +799,22 @@ impl Render for SettingsPage {
                                                     let passkey = cx.new(|cx| {
                                                         TextInput::new(cx, "passkey", "", true)
                                                     });
+                                                    let api_key = cx.new(|cx| {
+                                                        TextInput::new(cx, "API Key", "", true)
+                                                    });
                                                     this.sites.push(SiteRow {
                                                         form: SiteForm {
                                                             name: String::new(),
                                                             url: String::new(),
                                                             passkey: String::new(),
+                                                            api_key: String::new(),
                                                             api_url: String::new(),
                                                             enabled: true,
                                                         },
                                                         name,
                                                         url,
                                                         passkey,
+                                                        api_key,
                                                     });
                                                     cx.notify();
                                                 }),

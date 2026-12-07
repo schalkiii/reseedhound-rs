@@ -10,6 +10,7 @@
 | [AGENTS.md](../AGENTS.md) | Agent 必须遵守的红线、当前状态、下一步入口 |
 | [ROADMAP-2026-12-04.md](ROADMAP-2026-12-04.md) | 尚未实施的后续功能与优先级 |
 | [RELEASE.md](RELEASE.md) | 本机出 release 包、覆盖 deploy、写 BUILD-INFO 的流程 |
+| [COVERAGE-2026-12-07.md](COVERAGE-2026-12-07.md) | 本轮生产口径覆盖率快照 |
 | [PYTHON-INDEX.md](PYTHON-INDEX.md) | Python 版行为规格基线，Rust 对齐依据 |
 | [REALRUN-2026-12-02.md](REALRUN-2026-12-02.md) | 最近一次真实配置辅种的运行快照 |
 
@@ -29,7 +30,8 @@
 - [AUDIT-REPORT-2026-12-04-R5.md](AUDIT-REPORT-2026-12-04-R5.md) — v0.2.3 发布后复审（无新增阻断项）
 - [AUDIT-REPORT-2026-12-04-R6.md](AUDIT-REPORT-2026-12-04-R6.md) — 日志面板增量审计（问题已修复，数字为当轮快照）
 - [AUDIT-REPORT-2026-12-04-R7.md](AUDIT-REPORT-2026-12-04-R7.md) — R6 修复后复审（无新增阻断项）
-- [COVERAGE-2026-12-04.md](COVERAGE-2026-12-04.md) — 生产口径行覆盖率快照（核心两层 80.31%）
+- [AUDIT-REPORT-2026-12-07.md](AUDIT-REPORT-2026-12-07.md) — v0.2.5 站点配置修复审计（含复审结论）
+- [COVERAGE-2026-12-04.md](COVERAGE-2026-12-04.md) — 上一轮生产口径行覆盖率快照（核心两层 80.31%）
 - [GUI-FIX-2026-11-16.md](GUI-FIX-2026-11-16.md) — 早期 GPUI 适配记录
 - [CONFIG-FIX-2026-11-17.md](CONFIG-FIX-2026-11-17.md) — 配置读写与 qB 5.x 修复
 - [PERF-2026-11-17.md](PERF-2026-11-17.md) — 性能实测
@@ -57,6 +59,8 @@ gh release list
 - [运行历史 · 仪表盘最近](GUI-运行历史-仪表盘.png)
 - [运行历史 · 历史页](GUI-运行历史-历史页.png)
 - [首次收进托盘提示](GUI-首次收进托盘提示.png)
+- [站点配置改前改后](GUI-站点配置-改前改后.png)
+- [站点配置 API Key](GUI-站点配置-API-Key.png)
 
 ## 维护规则
 

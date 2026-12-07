@@ -6,7 +6,7 @@ qBittorrent / Transmission 做种。原生 exe、GPUI 图形界面、Windows 托
 
 ## 下载与运行
 
-Release 附两个 exe，放同一目录。当前版本：[v0.2.4](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.4)。
+Release 附两个 exe，放同一目录。当前版本：[v0.2.5](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.5)。
 
 ```
 reseedhound-gui.exe    # GUI（无配置时进首启向导）
@@ -15,6 +15,9 @@ reseedhound.exe        # CLI（无参数 = 启动 GUI）
 
 `config.yaml` / `sites.yaml` 放 exe 同目录（模板见 `crates/sh-app/assets/*.example.yaml`，
 或首启向导自动生成）。文件日志 `logs/reseed.log`（凭据脱敏 + 按轮次裁剪）。
+
+站点凭据：普通站填 `Passkey`；HDArea 这类 API 站 `Passkey` 可以留空，凭据填 `API Key`。
+设置页会同时显示两列，首启向导也能填 API Key。
 
 ## GUI 常驻行为
 
@@ -61,7 +64,7 @@ GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需�
 
 ```
 cargo fmt --all -- --check                    # 格式
-cargo test --workspace                        # 170 个测试
+cargo test --workspace                        # 176 个测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 

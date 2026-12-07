@@ -294,23 +294,76 @@ fn remove_site_field(content: &str, name: &str, field: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-/// 追加新站点到文件末尾（或 sites: 块末尾）。
+/// 追加新站点到 `sites:` 块末尾（没有 `sites:` 时创建该段）。
+///
+/// 站点列表既可能是 Python 版导出的顶格 `- name:`，也可能是缩进 2 的模板格式；
+/// 新条目必须沿用同级缩进，否则会插进上一个站点块，形成非法 YAML。
 fn append_site(content: &str, name: &str, url: &str, passkey: &str, enabled: bool) -> String {
     let suffix = if enabled { "true" } else { "false" };
+    let mut lines: Vec<String> = content.lines().map(|l| l.to_string()).collect();
+
+    let section_idx = lines.iter().position(|line| {
+        let trimmed = line.trim_start();
+        line.len() == trimmed.len() && (trimmed == "sites:" || trimmed.starts_with("sites: "))
+    });
+
+    let (entry_indent, insert_at) = if let Some(sec) = section_idx {
+        // `sites: []` / `sites: null` 先展开成块，否则后面追加密钥会变成非法 YAML。
+        let inline = lines[sec].trim_start()["sites:".len()..].trim().to_string();
+        if inline == "[]" || inline == "null" || inline == "~" || inline.starts_with('{') {
+            lines[sec] = "sites:".to_string();
+        }
+
+        // 块边界：下一个顶格且不是序列项的行（顶格 `- name:` 仍属于 sites 块）。
+        let block_end = lines
+            .iter()
+            .enumerate()
+            .skip(sec + 1)
+            .find(|(_, line)| {
+                let trimmed = line.trim_start();
+                !trimmed.is_empty()
+                    && !trimmed.starts_with('#')
+                    && line.len() == trimmed.len()
+                    && !trimmed.starts_with('-')
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(lines.len());
+
+        let entry_indent = lines[sec + 1..block_end]
+            .iter()
+            .find_map(|line| {
+                let trimmed = line.trim_start();
+                trimmed
+                    .strip_prefix("- name:")
+                    .map(|_| line.len() - trimmed.len())
+            })
+            .unwrap_or(0);
+        let insert_at = (sec + 1..block_end)
+            .rev()
+            .find(|&i| !lines[i].trim().is_empty())
+            .map(|i| i + 1)
+            .unwrap_or(sec + 1);
+        (entry_indent, insert_at)
+    } else {
+        // 没有 sites 段：先补段再追加，不能把序列项直接挂到别的映射末尾。
+        if !lines.is_empty() && !lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push("sites:".to_string());
+        (0, lines.len())
+    };
+
+    let field_indent = " ".repeat(entry_indent + 2);
     let entry = format!(
-        "  - name: {}\n    url: {}\n    passkey: {}\n    enabled: {suffix}\n",
+        "{}- name: {}\n{field_indent}url: {}\n{field_indent}passkey: {}\n{field_indent}enabled: {suffix}",
+        " ".repeat(entry_indent),
         yaml_scalar(name),
         yaml_scalar(url),
         yaml_scalar(passkey)
     );
-    // 文件已有内容且以换行结尾 → 直接追加；否则补一个空行
-    if content.is_empty() {
-        format!("sites:\n{entry}")
-    } else if content.ends_with('\n') {
-        format!("{content}{entry}")
-    } else {
-        format!("{content}\n{entry}")
-    }
+    let entry_lines: Vec<String> = entry.lines().map(|line| line.to_string()).collect();
+    lines.splice(insert_at..insert_at, entry_lines);
+    lines.join("\n") + "\n"
 }
 
 /// 从 sites.yaml 移除未保留的站点条目（整条 `- name: …` 块，含注释行随块删除）。
@@ -534,6 +587,8 @@ pub struct SiteForm {
     pub name: String,
     pub url: String,
     pub passkey: String,
+    /// HDArea 等 API 站点使用 api_key；普通站点留空。
+    pub api_key: String,
     pub api_url: String,
     pub enabled: bool,
 }
@@ -643,6 +698,12 @@ impl ConfigStore {
             }
             next = upsert_site_field(&next, &site.name, "url", &yaml_scalar(&site.url));
             next = upsert_site_field(&next, &site.name, "passkey", &yaml_scalar(&site.passkey));
+            if !site.api_key.is_empty() {
+                next = upsert_site_field(&next, &site.name, "api_key", &yaml_scalar(&site.api_key));
+            } else {
+                // 普通站点没有 api_key；清空输入框时也删掉旧字段，避免残留凭据。
+                next = remove_site_field(&next, &site.name, "api_key");
+            }
             let flag = if site.enabled { "true" } else { "false" };
             next = upsert_site_field(&next, &site.name, "enabled", flag);
             if !site.api_url.is_empty() {
@@ -838,6 +899,7 @@ impl ConfigStore {
                     name,
                     url: text("url"),
                     passkey: text("passkey"),
+                    api_key: text("api_key"),
                     api_url: text("api_url"),
                     enabled: entry
                         .get("enabled")
@@ -1050,6 +1112,105 @@ sites:
         let sites = v.get("sites").unwrap().as_sequence().unwrap();
         assert_eq!(sites.len(), 3);
         assert_eq!(sites[2].get("name").unwrap().as_str(), Some("siteC"));
+    }
+
+    #[test]
+    fn append_site_follows_top_level_entry_indent() {
+        // Python 导出的 sites.yaml 是顶格 `- name:`；新条目若固定缩进 2
+        // 会被塞进上一个块映射，serde_yaml 报 "did not find expected key"。
+        let sites = "sites:\n- name: HDArea\n  url: https://hdarea.club\n  passkey: ''\n";
+        let next = append_site(sites, "yinghuapt", "https://pt.yinghuapt.top", "pk", true);
+        ensure_valid_sites(&next).unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
+        let list = v.get("sites").unwrap().as_sequence().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].get("name").unwrap().as_str(), Some("yinghuapt"));
+    }
+
+    #[test]
+    fn append_site_converts_empty_flow_sequence() {
+        let next = append_site("sites: []\n", "siteC", "https://c.com", "pk3", true);
+        ensure_valid_sites(&next).unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
+        let list = v.get("sites").unwrap().as_sequence().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].get("name").unwrap().as_str(), Some("siteC"));
+    }
+
+    #[test]
+    fn append_site_inserts_inside_existing_block() {
+        let sites = "sites:\n- name: siteA\n  url: https://a.com\n\nscheduler:\n  enabled: true\n";
+        let next = append_site(sites, "siteB", "https://b.com", "pk", true);
+        ensure_valid_sites(&next).unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
+        let list = v.get("sites").unwrap().as_sequence().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].get("name").unwrap().as_str(), Some("siteB"));
+        assert_eq!(
+            v.get("scheduler")
+                .unwrap()
+                .get("enabled")
+                .unwrap()
+                .as_bool(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn append_site_creates_missing_section() {
+        let next = append_site(
+            "downloader:\n  host: h\n",
+            "siteA",
+            "https://a.com",
+            "pk",
+            true,
+        );
+        ensure_valid_sites(&next).unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&next).unwrap();
+        assert_eq!(v.get("sites").unwrap().as_sequence().unwrap().len(), 1);
+        assert_eq!(
+            v.get("downloader").unwrap().get("host").unwrap().as_str(),
+            Some("h")
+        );
+    }
+
+    #[test]
+    fn save_sites_appends_to_top_level_yaml() {
+        let sites = "sites:\n- name: HDArea\n  url: https://hdarea.club\n  api_key: k\n  passkey: ''\n  enabled: true\n";
+        let store = tmp_store("sitetop", "downloader:\n  host: h\n", sites);
+        let mut forms = store.load_sites_form().unwrap();
+        forms.push(SiteForm {
+            name: "yinghuapt".into(),
+            url: "https://pt.yinghuapt.top".into(),
+            passkey: "pk".into(),
+            api_key: String::new(),
+            api_url: "https://pt.yinghuapt.top/api/pieces-hash".into(),
+            enabled: true,
+        });
+        store.save_sites(&forms).unwrap();
+        let saved = store.read_sites_text().unwrap();
+        ensure_valid_sites(&saved).unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+        let list = parsed.get("sites").unwrap().as_sequence().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].get("name").unwrap().as_str(), Some("yinghuapt"));
+    }
+
+    #[test]
+    fn hdarea_api_key_round_trips_through_form() {
+        let sites = "sites:\n- name: HDArea\n  url: https://hdarea.club\n  api_type: hdarea\n  api_key: secret-key\n  passkey: ''\n";
+        let store = tmp_store("hdarea", "downloader:\n  host: h\n", sites);
+        let mut forms = store.load_sites_form().unwrap();
+        assert_eq!(forms[0].api_key, "secret-key");
+        assert_eq!(forms[0].passkey, "");
+        forms[0].api_key = "new-key".into();
+        store.save_sites(&forms).unwrap();
+        let saved = store.read_sites_text().unwrap();
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+        let entry = &parsed["sites"][0];
+        assert_eq!(entry["api_key"].as_str(), Some("new-key"));
+        assert_eq!(entry["passkey"].as_str(), Some(""));
+        assert_eq!(entry["api_type"].as_str(), Some("hdarea"));
     }
 
     #[test]
