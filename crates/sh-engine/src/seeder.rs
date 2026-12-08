@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{Mutex, RwLock, Semaphore};
 
@@ -39,15 +39,21 @@ pub const CREDENTIAL_ERRORS: &[&str] = &[
     "auth_redirect",
 ];
 
+/// 死种类错误：只说明单颗种子不存在/已删除，不能代表整站不可用。
+/// 这类错误交给每站下载上限兜底，不能触发整站熔断。
+pub const DEAD_TORRENT_ERRORS: &[&str] = &[
+    "http_404",
+    "http_410",
+    "html_torrent_deleted",
+    "html_not_found",
+];
+
 /// 严重错误（达到阈值熔断站点）。
+/// 只保留凭据/权限类错误；404/410 等死种错误不能熔断整站。
 pub const SERIOUS_ERRORS: &[&str] = &[
     "http_401",
     "http_403",
-    "http_404",
-    "http_410",
     "html_permission_denied",
-    "html_torrent_deleted",
-    "html_not_found",
     "html_forbidden",
     "html_auth_required",
     "auth_redirect",
@@ -68,6 +74,22 @@ fn is_credential_error(reason: &str) -> bool {
 
 fn is_serious_error(reason: &str) -> bool {
     SERIOUS_ERRORS.contains(&reason)
+}
+
+/// qB add 返回成功后，torrents/info 可能有短暂可见性延迟。
+/// 短轮询确认目标种子确实出现，避免把真实成功误判成失败。
+async fn qb_torrent_exists_with_retry(dl: &DownloaderClient, info_hash: &str) -> bool {
+    const ATTEMPTS: usize = 8;
+    const DELAY_MS: u64 = 250;
+    for attempt in 0..ATTEMPTS {
+        if dl.qb_torrent_exists(info_hash).await {
+            return true;
+        }
+        if attempt + 1 < ATTEMPTS {
+            tokio::time::sleep(Duration::from_millis(DELAY_MS)).await;
+        }
+    }
+    false
 }
 
 /// 引擎运行参数（runner/scheduler 传入）。
@@ -809,10 +831,24 @@ impl ReseedEngine {
 
         // 下载器现有种子 info_hash 全量集合（增量去重 + 统计口径对齐 Python：
         // 已在下载器的种子直接记成功，不再发起 add 请求）
+        //
+        // 全量列表可能有几万条（qB 返回约 90 MB）：失败时不能静默当成空集合，
+        // 否则会把所有已在下载器的种子重新 add。失败后降级为逐颗查询。
         let qb_existing_hashes: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new({
             let guard = self.downloader.read().await;
             match guard.as_ref() {
-                Some(d) => d.qb_get_all_info_hashes().await.unwrap_or_default(),
+                Some(d) => match d.qb_get_all_info_hashes().await {
+                    Ok(set) => {
+                        tracing::info!("下载器现有种子: {} 个", set.len());
+                        set
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            "获取下载器种子列表失败 ({e})，降级为逐颗查询；本轮不会按空列表批量重加"
+                        );
+                        HashSet::new()
+                    }
+                },
                 None => HashSet::new(),
             }
         }));
@@ -1275,12 +1311,19 @@ impl PieceTask {
             let _ = cache.clear_dead_if_alive(site_name, *torrent_id);
 
             // 增量去重（对齐 Python qb_info_hashes）：已存在直接记「已存在」
-            // 并写入辅种记录，跳过下载器 add 请求（双方均为小写 hex）
-            let already_exists = qb_existing.lock().await.contains(&parsed.info_hash);
+            // 并写入辅种记录，跳过下载器 add 请求（双方均为小写 hex）。
+            //
+            // 全量快照可能因为 qB 刚启动/列表读取失败而不完整；快照没有时再向
+            // qB 单查一次。qB 对「同 info_hash、不同 tracker」的重复 add 可能
+            // 返回成功（合并 tracker），不单查就会把重复项记成辅种成功。
+            let already_known = qb_existing.lock().await.contains(&parsed.info_hash);
+            let Some(dl) = dl.clone() else { continue };
+            let already_exists = already_known
+                || (matches!(dl.conn_kind(), DownloaderKind::Qbittorrent)
+                    && dl.qb_torrent_exists(&parsed.info_hash).await);
             if already_exists {
+                qb_existing.lock().await.insert(parsed.info_hash.clone());
                 let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
-                // INFO 级可见：此前只打 debug，表现为「配额消耗了、qB 没新增、
-                // 成功失败都是 0」——实际是目标种子已在下载器，跳过添加
                 piece_succeeded = true;
                 outcome.already += 1;
                 tracing::info!(
@@ -1291,7 +1334,6 @@ impl PieceTask {
             }
 
             // 添加（save_path 传源种子保存目录，辅种种子落盘同目录）
-            let Some(dl) = dl.clone() else { continue };
             let result = dl
                 .add_torrent_bytes(
                     &torrent_data,
@@ -1303,6 +1345,26 @@ impl PieceTask {
                 .await;
             match result {
                 crate::downloader::AddOutcome::Success => {
+                    // qB 对重复 info_hash（常见于同内容不同 tracker）可能返回
+                    // 成功但不新增种子；必须回查一次，避免把 tracker 合并
+                    // 误记成辅种成功（qB 里没有新种子，用户看到 0 个）。
+                    //
+                    // 但 qB 写入后到 torrents/info 可见有短暂延迟，刚 add 完
+                    // 立刻查可能查不到；必须短轮询，否则会把真实成功误判成失败。
+                    let verified = if matches!(dl.conn_kind(), DownloaderKind::Qbittorrent) {
+                        qb_torrent_exists_with_retry(&dl, &parsed.info_hash).await
+                    } else {
+                        true
+                    };
+                    if !verified {
+                        tracing::warn!(
+                            "qB 返回添加成功但多次回查仍未找到目标种子，按失败计: {} (站点: {site_name}, id={torrent_id})",
+                            entry.file_name
+                        );
+                        outcome.failed += 1;
+                        *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
+                        continue;
+                    }
                     piece_succeeded = true;
                     outcome.succeeded += 1;
                     *outcome
@@ -1312,8 +1374,9 @@ impl PieceTask {
                     qb_existing.lock().await.insert(parsed.info_hash.clone());
                     let _ = cache.add_reseed_record(&entry.pieces_hash, site_name, *torrent_id);
                     tracing::info!(
-                        "辅种成功: {} -> {site_name} (id={torrent_id})",
-                        entry.file_name
+                        "辅种成功: {} -> {site_name} (id={torrent_id}, target={})",
+                        entry.file_name,
+                        parsed.info_hash
                     );
                     if auto_start {
                         ensure_started(dl.as_ref(), &parsed.info_hash, &entry.file_name, site_name)
@@ -1356,6 +1419,26 @@ impl PieceTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serious_errors_only_cover_site_wide_failures() {
+        // 404/410/页面不存在是单颗种子死亡，不能熔断整站
+        for reason in DEAD_TORRENT_ERRORS {
+            assert!(!is_serious_error(reason), "{reason} 不应算整站严重错误");
+        }
+        // 凭据/权限类错误仍然熔断
+        for reason in [
+            "http_401",
+            "http_403",
+            "html_permission_denied",
+            "html_forbidden",
+            "html_auth_required",
+            "auth_redirect",
+        ] {
+            assert!(is_serious_error(reason), "{reason} 应算整站严重错误");
+        }
+        assert!(!is_serious_error("timeout"));
+    }
 
     #[test]
     fn settle_piece_discards_failures_after_any_success() {

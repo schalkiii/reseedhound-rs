@@ -508,6 +508,11 @@ impl SiteClient {
                 self.bump_host_backoff(url, delay).await;
                 return (None, DownloadReason::RateLimit);
             }
+            // 404/410 是单颗种子已删除/不存在，记入死种缓存；
+            // 不能升级成整站严重错误，否则连续几颗死种会跳过整站。
+            if matches!(status.as_u16(), 404 | 410) && !site_name.is_empty() && torrent_id > 0 {
+                self.dead_cache.mark_dead(site_name, torrent_id).await;
+            }
             return (None, DownloadReason::HttpStatus(status.as_u16()));
         }
 
@@ -980,6 +985,13 @@ mod tests {
 
         let (_, reason) = client.get_bytes(&url("/short"), "Mock", 3).await;
         assert_eq!(reason, DownloadReason::TooShort);
+
+        // 404/410 是单颗种子死亡：记入死种缓存，后续 try_download 不再请求
+        let (_, reason) = client.get_bytes(&url("/missing"), "Mock", 5).await;
+        assert_eq!(reason, DownloadReason::HttpStatus(404));
+        assert!(client.dead_cache.is_dead("Mock", 5).await);
+        let (_, dead) = client.try_download(&url("/missing"), "Mock", 5).await;
+        assert_eq!(dead, DownloadReason::DeadCached);
 
         let (_, reason) = client.get_bytes(&url("/rate"), "Mock", 4).await;
         assert_eq!(reason, DownloadReason::RateLimit);

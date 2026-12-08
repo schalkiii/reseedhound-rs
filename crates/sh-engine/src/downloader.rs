@@ -397,6 +397,13 @@ impl DownloaderClient {
         None
     }
 
+    /// qB 中是否存在该 info_hash。
+    /// 复用 `qb_torrent_info` 的单颗查询；查询失败按不存在处理，
+    /// 由调用方在 add 后回查验证，避免把失败静默记成成功。
+    pub async fn qb_torrent_exists(&self, info_hash: &str) -> bool {
+        self.qb_torrent_info(info_hash).await.is_some()
+    }
+
     /// qB 恢复（开始）种子：`torrents/resume`。对齐 Python `resume_torrent`。
     pub async fn qb_resume(&self, info_hash: &str) -> bool {
         if self.qb_auth().is_none() && self.qb_login().await.is_err() {
@@ -716,6 +723,7 @@ mod tests {
         let info = client.qb_torrent_info("abc").await.unwrap();
         assert_eq!(info.0, "Z:/dl");
         assert_eq!(info.1, "pausedUP");
+        assert!(client.qb_torrent_exists("abc").await);
         assert!(client.qb_resume("abc").await);
 
         let empty_port = spawn_mock(Arc::new(|_seq, _method, path| {

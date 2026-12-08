@@ -418,10 +418,23 @@ async fn pipeline_adds_torrent_with_expected_form_fields() {
     };
     assert_eq!(local_pieces, local_pieces_hash(&local));
 
+    // 站上种子：pieces 相同、name 不同 → info_hash 不同
+    let site_torrent = make_torrent(
+        "movie-site.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    );
+    let site_info_hash = sh_core::parser::parse_bytes(&site_torrent, "movie-site.torrent", "")
+        .unwrap()
+        .info_hash;
+
     let qb_state = {
         let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
         // 源种子必须在下载器里（否则阶段 3 整颗跳过）
         inner.qb_torrents = vec![(local_info_hash.clone(), "Z:/Downloads".to_string())];
+        // add 成功后 qB 应出现目标种子；阶段 3 会回查确认
+        inner.add_hash = Some(site_info_hash);
         Arc::new(inner)
     };
 
@@ -429,13 +442,7 @@ async fn pipeline_adds_torrent_with_expected_form_fields() {
         let s = MockState::new();
         let mut inner = Arc::try_unwrap(s).ok().unwrap();
         inner.pieces_map.insert(local_pieces.clone(), 101);
-        // 站上种子：pieces 相同、name 不同 → info_hash 不同
-        inner.download_body = make_torrent(
-            "movie-site.mkv",
-            "http://tracker.example.com/announce",
-            &pieces,
-            1_000_000,
-        );
+        inner.download_body = site_torrent;
         Arc::new(inner)
     };
 
