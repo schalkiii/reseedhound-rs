@@ -64,7 +64,7 @@ GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需�
 
 ```
 cargo fmt --all -- --check                    # 格式
-cargo test --workspace                        # 207 个测试
+cargo test --workspace                        # 208 个测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -88,7 +88,7 @@ crates/
 
 - [docs/README.md](docs/README.md) — 文档索引、当前权威与历史快照的边界（先看这份）
 - [docs/ROADMAP-2026-12-04.md](docs/ROADMAP-2026-12-04.md) — 当前后续开发路线
-- [docs/REALRUN-2026-12-02.md](docs/REALRUN-2026-12-02.md) — 最近一次真实配置辅种记录
+- [docs/REALRUN-2026-12-08.md](docs/REALRUN-2026-12-08.md) — 最近一次真实配置辅种与樱花修复验证
 - [docs/RELEASE.md](docs/RELEASE.md) — 本机出 release 包的步骤与产物标记
 - [docs/PYTHON-INDEX.md](docs/PYTHON-INDEX.md) — Python 版行为规格基线
 

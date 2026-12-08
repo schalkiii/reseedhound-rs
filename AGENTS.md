@@ -8,7 +8,7 @@ PT 站辅种引擎的 Rust 全量重写（原 Python 版见 `D:/workspace/SeedHo
 
 ```bash
 cargo build --release          # 产物 target/release/
-cargo test --workspace         # 207 个测试
+cargo test --workspace         # 208 个测试
 cargo clippy --workspace --all-targets   # 项目代码应保持 0 警告
 ./target/release/reseedhound-gui.exe    # GUI（无配置时进首启向导）
 ./target/release/reseedhound.exe        # CLI（无参数=启动 GUI）
@@ -51,9 +51,12 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 
 ## 当前状态与下一步
 
-- 版本与门禁：最新 release 为 `v0.2.5`（站点配置修复 + API Key UI）。全量 207 个测试通过（app 75 / core 44 / engine 77 / 集成 11），clippy 0 警告；按“只在真正的 `#[cfg(test)] mod tests` 前截断”的生产口径，`sh-core + sh-engine` 行覆盖率 80.34%（3,640 / 4,531），`sh-app` 62.57%（2,411 / 3,853），全 workspace 70.46%（6,051 / 8,588），详见 `docs/COVERAGE-2026-12-07.md`。
+- 版本与门禁：最新 release 为 `v0.2.5`（站点配置修复 + API Key UI）。全量 208 个测试通过（app 75 / core 44 / engine 78 / 集成 11），clippy 0 警告；覆盖率沿用 2026-12-07 快照，本轮未重算：按“只在真正的 `#[cfg(test)] mod tests` 前截断”的生产口径，`sh-core + sh-engine` 行覆盖率 80.34%（3,640 / 4,531），`sh-app` 62.57%（2,411 / 3,853），全 workspace 70.46%（6,051 / 8,588），详见 `docs/COVERAGE-2026-12-07.md`。
+- 部署产物：`deploy` 当前为 `c5c804e` 构建，版本号仍为 0.2.5；`BUILD-INFO.txt` 是判断部署版本唯一依据，GitHub `v0.2.5` release 资产仍是 `47c891c` 的旧构建。
 - 已完成：三阶段引擎、CLI、首启向导、设置页、托盘、文件日志、周报、死站检测；2026-12-04 GUI 收口（日志自动跟随+可拖滚动条、猎犬 exe 图标、单实例、关闭到托盘、托盘菜单、悬停状态、单击/双击打开、暂停/恢复调度）；运行历史（`run_history` 最近 200 轮，仪表盘“最近”与“历史”页）；首次收进托盘提示（只提示一次，exe 版本资源同步）；日志面板（过滤、暂停/恢复跟随、清空显示、导出当前视图，导出防覆盖）；2026-12-07 站点配置修复（顶格 YAML 追加不再破坏缩进；设置页与首启向导增加 API Key，HDArea 凭据可见；`yinghuapt` 站点已写入 `deploy/sites.yaml`）。
-- 最近实跑：2026-12-02 qB 5.3.0 真实配置扫描 42,608 / 匹配 524 / 成功 42 / 失败 33（其中 28 个 sbpt 账号停用），总耗时 30 分 49 秒；详见 `docs/REALRUN-2026-12-02.md`。
-- 移植遗留：无（qB 5.x 与 CookieCloud 均已真机验证）。后续功能按 `docs/ROADMAP-2026-12-04.md` 推进：release 收尾与可选的开机自启。
+- 2026-12-08 樱花修复：`404/410/html_not_found` 不再熔断整站，404 写 15 天死种缓存；qB 添加后短轮询回查，全量列表读取失败降级为单查。单站验证 qB 确认 16 个 yinghuapt 种子，详见 `docs/REALRUN-2026-12-08.md`。
+- 最近实跑：2026-12-08 全站扫描 43,073 / 匹配 440 / 成功 0 / 失败 110 / 已在下载器 111 / 跳过 93 / 死种 182，总耗时 29 分 34 秒；16 个樱花种子已在前两轮单站运行中入库，本轮没有新增。
+- 上一轮：2026-12-02 qB 5.3.0 真实配置扫描 42,608 / 匹配 524 / 成功 42 / 失败 33（其中 28 个 sbpt 账号停用），总耗时 30 分 49 秒；详见 `docs/REALRUN-2026-12-02.md`。
+- 移植遗留：无（qB 5.x 与 CookieCloud 均已真机验证）。同一 info_hash 已在 qB 时只记“已在下载器”，不补新站 tracker，与 Python 版一致；qB 不允许同 hash 建第二颗。后续功能按 `docs/ROADMAP-2026-12-04.md` 推进：release 收尾与可选的开机自启。
 - 构建提示：release 需要 `GPUI_FXC_PATH` 指向 `fxc.exe`（本机 `D:\workspace\sdk-fxc\cpp\c\bin\10.0.26100.0\x64\fxc.exe`）；`assets/app.rc` 是模板，`build.rs` 用 `Cargo.toml` 版本生成版本资源；GNU 工具链需要 `windres.exe`，MSVC 下需要 `rc.exe`。默认产物在项目 `target/`；D 盘空间紧张时用 `CARGO_TARGET_DIR=C:\cargo-target\reseedhound-rs`。
 - git：远程 <https://github.com/schalkiii/reseedhound-rs>（Public），提交身份 `schalkiii@github.com`；v0.2.5 release 已发布（<https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.5>）。
