@@ -8,7 +8,7 @@ PT 站辅种引擎的 Rust 全量重写（原 Python 版见 `D:/workspace/SeedHo
 
 ```bash
 cargo build --release          # 产物 target/release/
-cargo test --workspace         # 209 个测试
+cargo test --workspace         # 211 个测试
 cargo clippy --workspace --all-targets   # 项目代码应保持 0 警告
 ./target/release/reseedhound-gui.exe    # GUI（无配置时进首启向导）
 ./target/release/reseedhound.exe        # CLI（无参数=启动 GUI）
@@ -58,6 +58,7 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 - 2026-12-09 托盘修复：托盘线程每轮泵 Windows 消息（`PeekMessageW` / `TranslateMessage` / `DispatchMessageW`），修复双击不唤醒窗口、右键不出菜单；本机用托盘回调消息回放验证双击显示主窗口、右键菜单 owner 为 GUI 进程，提交 `91a40b9`。
 - 2026-12-09 全站运行：扫描 43,090 / 匹配 329 / 成功 78 / 失败 80 / 已在下载器 28 / 跳过 103 / 死种 135，总耗时 23 分 7 秒；qB 时间窗核对新增 78 个 `SeedHound` 种子。`cc.mypt.cc` “没有该权限”错误页已在 0.2.6 修好；`sbpt` 实际返回 `account disabed or parked`（站点拼写错误），0.2.6 只匹配 `account disabled` 未命中，0.2.7 补上后受控单站验证 `auth_required`。详见 `docs/REALRUN-2026-12-09.md`，成功种子详情见 `docs/REALRUN-2026-12-09-seeds.md`。
 - 2026-12-09 12:27 0.2.7 生产复核：扫描 43,234 / 匹配 259 / 成功 62 / 失败 27 / 已在下载器 16 / 跳过 91 / 死种 130，19 分 11 秒；`sbpt` 3 次 `auth_required` 后跳过后续下载。qB 按时间窗实际新增 65 颗，程序统计 62 成功，3 颗是 2 秒回查窗口太短造成的误判，三颗都在 qB；详情见 `docs/REALRUN-2026-12-09-1227-seeds.md`。
+- 2026-12-09 后续修复（已提交、未部署）：qB 添加后回查从 8×250ms 放宽到 16×250ms（`6a07093`）；阶段1 文件枚举改用 `DirEntry::metadata`，同一 43,299 文件目录阶段1 从约 182 秒降到 12 秒（`47c94ed`，详见 `docs/PERF-2026-12-09-stage1.md`）。`deploy` 里的两个 exe 仍是 0.2.7 旧构建。
 - 上一轮：2026-12-08 全站扫描 43,073 / 匹配 440 / 成功 0 / 失败 110 / 已在下载器 111 / 跳过 93 / 死种 182，总耗时 29 分 34 秒；16 个樱花种子已在前两轮单站运行中入库，本轮没有新增。
 - 更早一轮：2026-12-02 qB 5.3.0 真实配置扫描 42,608 / 匹配 524 / 成功 42 / 失败 33（其中 28 个 sbpt 账号停用），总耗时 30 分 49 秒；详见 `docs/REALRUN-2026-12-02.md`。
 - 移植遗留：无（qB 5.x 与 CookieCloud 均已真机验证）。同一 info_hash 已在 qB 时只记“已在下载器”，不补新站 tracker，与 Python 版一致；qB 不允许同 hash 建第二颗。后续功能按 `docs/ROADMAP-2026-12-04.md` 推进：release 收尾与可选的开机自启。
