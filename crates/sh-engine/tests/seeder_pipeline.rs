@@ -57,6 +57,8 @@ struct MockState {
     add_response: (u16, String),
     /// 站点 pieces_hash -> torrent_id
     pieces_map: HashMap<String, i64>,
+    /// `/api/pieces-hash` 返回状态码（默认 200）
+    pieces_status: u16,
     /// 下载接口返回的种子字节
     download_body: Vec<u8>,
     /// 成功 add 后 qB 里出现的目标 info_hash（用于验证自动开始）
@@ -74,6 +76,7 @@ impl MockState {
                 200,
                 r#"{"success_count":1,"failure_count":0,"pending_count":0}"#.into(),
             ),
+            pieces_status: 200,
             ..Default::default()
         })
     }
@@ -246,7 +249,7 @@ fn site_handler(state: &MockState, method: &str, path: &str, body: &str) -> Resp
                 .map(|(ph, id)| format!(r#""{ph}":{id}"#))
                 .collect();
             (
-                200,
+                state.pieces_status,
                 Vec::new(),
                 format!(r#"{{"data":{{{}}}}}"#, data.join(",")).into_bytes(),
             )
@@ -738,6 +741,72 @@ async fn pipeline_no_match_leaves_stats_empty() {
         .state
         .requests_matching("POST", "/api/v2/torrents/add")
         .is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_negative_cache_skips_repeated_no_match_queries() {
+    let (_pieces, local_info, _site_info, _site_body) = seed_pair();
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        Arc::new(inner)
+    };
+    let site_state = MockState::new();
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+
+    let first = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(first.matched_count, 0);
+    let after_first = h
+        .site_state
+        .requests_matching("POST", "/api/pieces-hash")
+        .len();
+    assert_eq!(after_first, 1, "首轮应查询一次");
+
+    let second = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(second.matched_count, 0);
+    let after_second = h
+        .site_state
+        .requests_matching("POST", "/api/pieces-hash")
+        .len();
+    assert_eq!(
+        after_second, after_first,
+        "第二轮应命中负缓存，不再发站点查询"
+    );
+}
+
+#[tokio::test]
+async fn pipeline_negative_cache_does_not_cache_http_failure() {
+    let (_pieces, local_info, _site_info, _site_body) = seed_pair();
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_status = 500;
+        Arc::new(inner)
+    };
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+
+    let _ = h.engine.run(&RunOptions::default()).await.unwrap();
+    let after_first = h
+        .site_state
+        .requests_matching("POST", "/api/pieces-hash")
+        .len();
+    assert!(after_first >= 1, "首轮应尝试查询");
+
+    let _ = h.engine.run(&RunOptions::default()).await.unwrap();
+    let after_second = h
+        .site_state
+        .requests_matching("POST", "/api/pieces-hash")
+        .len();
+    assert!(
+        after_second > after_first,
+        "500 结果不能写负缓存，第二轮必须重查"
+    );
 }
 
 #[tokio::test]

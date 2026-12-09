@@ -62,6 +62,13 @@ pub const SERIOUS_ERRORS: &[&str] = &[
 const MAX_SERIOUS_ERRORS: usize = 3;
 const MAX_TIMEOUT_ERRORS: usize = 30;
 
+/// 阶段2 站点「已查过且无匹配」负缓存有效期。
+///
+/// 24 小时是保守值：站点后补的种子最多延迟一天发现；换取重复轮次不再把
+/// 全部待查种子重发给每个站点。只缓存明确成功且响应里没有的 hash，
+/// 429/403/超时等不确定结果绝不写入。
+const SITE_QUERY_TTL_SECS: i64 = 24 * 60 * 60;
+
 fn reason_str(reason: &DownloadReason) -> String {
     reason.as_str()
 }
@@ -589,6 +596,11 @@ impl ReseedEngine {
         let site_sem = Arc::new(Semaphore::new(self.config.concurrency()));
         let mut handles = Vec::new();
 
+        // 先清过期负缓存，避免表随轮次无限增长；清理失败不影响查询。
+        if let Err(e) = self.cache.prune_site_query_cache(SITE_QUERY_TTL_SECS) {
+            tracing::warn!("清理站点查询负缓存失败: {e}");
+        }
+
         for site in sites {
             let permit = match site_sem.clone().acquire_owned().await {
                 Ok(p) => p,
@@ -604,11 +616,33 @@ impl ReseedEngine {
             let retry_count = self.config.retry_count();
             // 先取拥有所有权的终止标志（外层任务闭包需要 move 进去）
             let cancel = cancel.as_ref().cloned();
-            let site_hashes: Vec<String> = pieces_all
+            let mut site_hashes: Vec<String> = pieces_all
                 .iter()
                 .filter(|ph| !exclude.contains(ph.as_str()))
                 .cloned()
                 .collect();
+            // 标准 pieces-hash 站点：近 24 小时已确认无匹配的 hash 不再重发。
+            // HDArea 走 info_hash 接口，暂时不接入负缓存。
+            if !is_hdarea_site(site.api_type.as_deref().unwrap_or("")) {
+                match self
+                    .cache
+                    .fresh_site_queries(&site.name, &site_hashes, SITE_QUERY_TTL_SECS)
+                {
+                    Ok(fresh) if !fresh.is_empty() => {
+                        let before = site_hashes.len();
+                        site_hashes.retain(|ph| !fresh.contains(ph));
+                        tracing::info!(
+                            "站点 {} 负缓存跳过 {} 个种子，本轮待查 {}",
+                            site.name,
+                            before - site_hashes.len(),
+                            site_hashes.len()
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("读取站点 {} 负缓存失败: {e}", site.name),
+                }
+            }
+            let cache = self.cache.clone();
 
             handles.push((
                 site.name.clone(),
@@ -675,6 +709,7 @@ impl ReseedEngine {
                             let batch_ok = batch_ok.clone();
                             let batch_fail = batch_fail.clone();
                             let results = results.clone();
+                            let cache = cache.clone();
                             let retry_count = retry_count.max(1);
                             let cancel = cancel.as_ref().cloned();
                             batch_handles.push(tokio::spawn(async move {
@@ -693,7 +728,7 @@ impl ReseedEngine {
                                 }
                                 let body = serde_json::json!({
                                     "passkey": site.passkey,
-                                    "pieces_hash": batch,
+                                    "pieces_hash": batch.clone(),
                                 });
                                 let Some(api_url) = site.api_url.clone() else {
                                     return;
@@ -724,6 +759,25 @@ impl ReseedEngine {
                                                 };
                                                 if id > 0 {
                                                     guard.push((ph.clone(), id));
+                                                }
+                                            }
+                                            drop(guard);
+
+                                            // 只把“明确成功且响应里没有”的 hash 记为无匹配；
+                                            // 响应里出现的 hash 可能匹配失败/待添加，下次仍需重查。
+                                            let no_match: Vec<String> = batch
+                                                .iter()
+                                                .filter(|ph| !data.contains_key(ph.as_str()))
+                                                .cloned()
+                                                .collect();
+                                            if !no_match.is_empty() {
+                                                if let Err(e) =
+                                                    cache.mark_site_queries(&site.name, &no_match)
+                                                {
+                                                    tracing::warn!(
+                                                        "写入站点 {} 负缓存失败: {e}",
+                                                        site.name
+                                                    );
                                                 }
                                             }
                                         }

@@ -22,6 +22,13 @@ pub struct TorrentCache {
 /// 运行历史保留条数：只保留最近 200 轮，避免长期运行无限增长。
 const RUN_HISTORY_KEEP: i64 = 200;
 
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// 单轮辅种摘要（run_history 一行）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunRecord {
@@ -96,6 +103,14 @@ impl TorrentCache {
                 announce TEXT,
                 announce_list TEXT
             );
+            CREATE TABLE IF NOT EXISTS site_query_cache (
+                site_name TEXT NOT NULL,
+                pieces_hash TEXT NOT NULL,
+                checked_at INTEGER NOT NULL,
+                PRIMARY KEY (site_name, pieces_hash)
+            );
+            CREATE INDEX IF NOT EXISTS idx_site_query_checked
+            ON site_query_cache(checked_at);
             CREATE TABLE IF NOT EXISTS dead_torrents (
                 site_name TEXT NOT NULL,
                 torrent_id INTEGER NOT NULL,
@@ -431,6 +446,82 @@ impl TorrentCache {
         Ok(result)
     }
 
+    /// 返回近 `ttl_secs` 秒内已确认过「站点无此 pieces_hash」的集合。
+    ///
+    /// 只由阶段2 的真实成功响应写入；429/403/超时不会写入，避免把不确定结果
+    /// 当成永久无匹配。`ttl_secs <= 0` 表示关闭负缓存。
+    pub fn fresh_site_queries(
+        &self,
+        site_name: &str,
+        hashes: &[String],
+        ttl_secs: i64,
+    ) -> anyhow::Result<std::collections::HashSet<String>> {
+        let mut fresh = std::collections::HashSet::new();
+        if ttl_secs <= 0 || hashes.is_empty() {
+            return Ok(fresh);
+        }
+        let cutoff = now_unix_secs().saturating_sub(ttl_secs);
+        let conn = self.conn();
+        for batch in hashes.chunks(500) {
+            let placeholders = vec!["?"; batch.len()].join(",");
+            let sql = format!(
+                "SELECT pieces_hash FROM site_query_cache \
+                 WHERE site_name = ? AND checked_at >= ? AND pieces_hash IN ({placeholders})"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mut params: Vec<rusqlite::types::Value> =
+                vec![site_name.to_string().into(), cutoff.into()];
+            params.extend(batch.iter().cloned().map(Into::into));
+            let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+                row.get::<_, String>(0)
+            })?;
+            for row in rows {
+                fresh.insert(row?);
+            }
+        }
+        Ok(fresh)
+    }
+
+    /// 记录「这些 pieces_hash 已在站点查过且无匹配」。
+    ///
+    /// 调用方必须只在站点返回明确成功、且响应里没有该 hash 时调用；
+    /// 匹配到的 hash 不写入，失败后下次仍会重查。
+    pub fn mark_site_queries(&self, site_name: &str, hashes: &[String]) -> anyhow::Result<()> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO site_query_cache (site_name, pieces_hash, checked_at) \
+                 VALUES (?, ?, ?)",
+            )?;
+            let now = now_unix_secs();
+            for batch in hashes.chunks(300) {
+                for hash in batch {
+                    stmt.execute(rusqlite::params![site_name, hash, now])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 清理超过 TTL 的负缓存条目，防止表随轮次无限增长。
+    pub fn prune_site_query_cache(&self, ttl_secs: i64) -> anyhow::Result<usize> {
+        if ttl_secs <= 0 {
+            return Ok(0);
+        }
+        let cutoff = now_unix_secs().saturating_sub(ttl_secs);
+        let conn = self.conn();
+        let deleted = conn.execute(
+            "DELETE FROM site_query_cache WHERE checked_at < ?",
+            [cutoff],
+        )?;
+        Ok(deleted)
+    }
+
     pub fn get_stats(&self) -> anyhow::Result<(i64, i64)> {
         let conn = self.conn();
         let cached: i64 = conn.query_row("SELECT COUNT(*) FROM pieces_cache", [], |r| r.get(0))?;
@@ -520,6 +611,39 @@ mod tests {
 
         let (cached, reseeded) = cache.get_stats().unwrap();
         assert_eq!((cached, reseeded), (2, 1));
+    }
+
+    #[test]
+    fn site_query_cache_roundtrip_and_ttl() {
+        let db = tmp_db("site_query");
+        let cache = TorrentCache::open(&db).unwrap();
+        cache
+            .mark_site_queries("site1", &["a".into(), "b".into()])
+            .unwrap();
+
+        let fresh = cache
+            .fresh_site_queries("site1", &["a".into(), "b".into(), "c".into()], 3600)
+            .unwrap();
+        assert_eq!(fresh.len(), 2);
+        assert!(fresh.contains("a") && fresh.contains("b"));
+        assert!(!fresh.contains("c"));
+
+        // 不同站点不串缓存
+        let other = cache
+            .fresh_site_queries("site2", &["a".into()], 3600)
+            .unwrap();
+        assert!(other.is_empty());
+
+        // TTL <= 0 视为关闭
+        let disabled = cache.fresh_site_queries("site1", &["a".into()], 0).unwrap();
+        assert!(disabled.is_empty());
+
+        // 过期清理只删旧记录；刚写入的保留
+        assert_eq!(cache.prune_site_query_cache(3600).unwrap(), 0);
+        assert!(cache
+            .fresh_site_queries("site1", &["a".into()], 3600)
+            .unwrap()
+            .contains("a"));
     }
 
     #[test]
