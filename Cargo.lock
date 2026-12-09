@@ -5617,7 +5617,7 @@ dependencies = [
 
 [[package]]
 name = "sh-app"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5638,7 +5638,7 @@ dependencies = [
 
 [[package]]
 name = "sh-cli"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "clap",
@@ -5651,7 +5651,7 @@ dependencies = [
 
 [[package]]
 name = "sh-core"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5669,7 +5669,7 @@ dependencies = [
 
 [[package]]
 name = "sh-engine"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "aes",
  "anyhow",

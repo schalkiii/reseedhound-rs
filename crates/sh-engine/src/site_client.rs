@@ -55,6 +55,7 @@ pub fn detect_html_reason(data: &[u8]) -> Option<&'static str> {
         || lower.contains("sign-in")
         || lower.contains("signin")
         || lower.contains("account disabled")
+        || lower.contains("account disabed")
         || lower.contains("account suspended")
         || lower.contains("account banned")
     {
@@ -79,7 +80,9 @@ pub fn detect_text_auth_error(data: &[u8]) -> Option<&'static str> {
     let text = String::from_utf8_lossy(data);
     let lower = text.to_lowercase();
     if lower.contains("account disabled")
+        || lower.contains("account disabed")
         || lower.contains("account has been disabled")
+        || lower.contains("account has been disabed")
         || lower.contains("account suspended")
         || lower.contains("account banned")
         || text.contains("账号被禁用")
@@ -803,6 +806,10 @@ mod tests {
             Some("auth_required")
         );
         assert_eq!(
+            detect_html_reason(b"account disabed or parked"),
+            Some("auth_required")
+        );
+        assert_eq!(
             detect_html_reason("该种子已删除".as_bytes()),
             Some("torrent_deleted")
         );
@@ -863,6 +870,11 @@ mod tests {
     fn account_disabled_text_is_auth_error() {
         assert_eq!(
             detect_text_auth_error(b"account disabled or parked"),
+            Some("auth_required")
+        );
+        // sbpt 实际返回的站点拼写错误；少一个 l
+        assert_eq!(
+            detect_text_auth_error(b"account disabed or parked"),
             Some("auth_required")
         );
         assert_eq!(
@@ -1021,7 +1033,7 @@ mod tests {
                 Vec::new(),
                 "<html>对不起，您没有权限下载</html>".as_bytes().to_vec(),
             ),
-            "/account" => (200, Vec::new(), b"account disabled or parked".to_vec()),
+            "/account" => (200, Vec::new(), b"account disabed or parked".to_vec()),
             "/short" => (200, Vec::new(), b"x".to_vec()),
             "/rate" => (
                 429,
