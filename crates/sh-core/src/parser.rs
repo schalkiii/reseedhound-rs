@@ -132,37 +132,35 @@ pub struct ScanResult {
 
 /// 列举目录下的 .torrent 文件及其身份（mtime 秒 + 字节数）。
 ///
-/// 目录列举用 `file_type()`（Windows 上来自 FindFirstFile，零额外系统调用）；
-/// metadata 并行获取——4 万级目录顺序 stat 实测要 30s+，并行后秒级。
+/// 统一走 `DirEntry::metadata()`：Windows 上目录枚举已经带回文件信息，
+/// 这里不再对每个文件单独 `std::fs::metadata` 走一次路径解析。
+/// 4 万级目录的瓶颈主要在取 metadata，避免第二次打开文件即可显著缩短阶段1。
 fn list_torrent_files(dir_path: &Path) -> anyhow::Result<Vec<(PathBuf, i64, i64)>> {
-    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<(PathBuf, i64, i64)> = Vec::new();
     for entry in std::fs::read_dir(dir_path)? {
         let entry = entry?;
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
         let path = entry.path();
-        if path
+        if !path
             .extension()
             .map(|ext| ext == "torrent")
             .unwrap_or(false)
         {
-            paths.push(path);
+            continue;
         }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let secs = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        files.push((path, secs, meta.len() as i64));
     }
-    let files: Vec<(PathBuf, i64, i64)> = paths
-        .par_iter()
-        .filter_map(|path| {
-            let meta = std::fs::metadata(path).ok()?;
-            let secs = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            Some((path.clone(), secs, meta.len() as i64))
-        })
-        .collect();
     Ok(files)
 }
 
