@@ -114,6 +114,8 @@ pub struct RunOptions {
     /// 终止标志：置位后引擎在批次边界提前收尾（GUI「终止本轮」）。
     /// 已完成的部分统计照常上报，未开始的批次不再请求站点/下载器。
     pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// 本轮不发送飞书通知。CLI `--no-feishu` 在调度器模式下也生效。
+    pub no_feishu: bool,
 }
 
 /// 单颗种子的阶段3结果（跨 spawn 聚合，避免逐个字段拆元组）。

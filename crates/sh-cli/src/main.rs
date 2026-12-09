@@ -124,6 +124,7 @@ fn run_options(cli: &Cli) -> RunOptions {
         dry_run: cli.dry_run,
         site_name: cli.site.clone(),
         cancel: None,
+        no_feishu: cli.no_feishu,
     }
 }
 

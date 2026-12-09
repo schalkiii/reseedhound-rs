@@ -212,6 +212,17 @@ impl ReseedScheduler {
         }
     }
 
+    /// 本轮飞书通知器；`--no-feishu` 或未配置 webhook 时返回 None。
+    fn notifier_for(&self, options: &RunOptions) -> Option<FeishuNotifier> {
+        if options.no_feishu {
+            return None;
+        }
+        FeishuNotifier::from_config(
+            &self.config.feishu_webhook_url(),
+            self.config.feishu_secret().as_deref(),
+        )
+    }
+
     /// 单轮辅种（CookieCloud 前置同步 + 引擎重建 + 飞书通知）。
     pub async fn run_cycle(&self, cycle: u64) -> CycleReport {
         let start = std::time::Instant::now();
@@ -262,10 +273,7 @@ impl ReseedScheduler {
                                 })
                                 .collect();
                             // 飞书通知（凭据始终取原始配置，与同步无关）
-                            if let Some(notifier) = FeishuNotifier::from_config(
-                                &self.config.feishu_webhook_url(),
-                                self.config.feishu_secret().as_deref(),
-                            ) {
+                            if let Some(notifier) = self.notifier_for(&run_options) {
                                 notifier.send_report_card(&stats).await;
                                 if !stats.credential_failures.is_empty() {
                                     notifier
@@ -488,6 +496,25 @@ mod tests {
         assert_eq!(scheduler.reload_config().operation_mode(), "jackett");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_feishu_option_skips_notifier() {
+        let dir = temp_dir("no_feishu");
+        let (config, cfg_path) = write_config(
+            &dir,
+            "notify: {feishu: {webhook_url: \"https://example.com/hook\"}}\n",
+        );
+        let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let scheduler = ReseedScheduler::new(config, cfg_path, RunOptions::default(), stop_rx);
+
+        assert!(scheduler
+            .notifier_for(&RunOptions {
+                no_feishu: true,
+                ..Default::default()
+            })
+            .is_none());
+        assert!(scheduler.notifier_for(&RunOptions::default()).is_some());
     }
 
     #[test]

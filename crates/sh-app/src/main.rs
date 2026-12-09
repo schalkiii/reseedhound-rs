@@ -615,6 +615,8 @@ fn spawn_scheduler(
                         },
                         // 「终止本轮」标志：每轮 on_cycle_start 重置
                         cancel: s.cancel.clone(),
+                        // GUI 没有 --no-feishu 开关，保持通知行为
+                        no_feishu: false,
                     })
                 }));
             }
