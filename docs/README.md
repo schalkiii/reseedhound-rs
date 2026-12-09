@@ -12,7 +12,8 @@
 | [RELEASE.md](RELEASE.md) | 本机出 release 包、覆盖 deploy、写 BUILD-INFO 的流程 |
 | [COVERAGE-2026-12-07.md](COVERAGE-2026-12-07.md) | 本轮生产口径覆盖率快照 |
 | [PERF-2026-12-09-stage1.md](PERF-2026-12-09-stage1.md) | 阶段1 目录扫描新旧构建对照（43,299 个种子） |
-| [PERF-2026-12-09-stage2-negative-cache.md](PERF-2026-12-09-stage2-negative-cache.md) | 阶段2 站点查询负缓存：设计、测试与可推算上限 |
+| [PERF-2026-12-09-stage2-negative-cache.md](PERF-2026-12-09-stage2-negative-cache.md) | 阶段2 站点查询负缓存：设计、测试与生产对照 |
+| [FIX-2026-12-09-qb-visibility.md](FIX-2026-12-09-qb-visibility.md) | qB 批量添加后的可见性对账（0.2.9） |
 | [PYTHON-INDEX.md](PYTHON-INDEX.md) | Python 版行为规格基线，Rust 对齐依据 |
 | [REALRUN-2026-12-09.md](REALRUN-2026-12-09.md) | 最近一次真实配置辅种、错误页修复、0.2.7 复核与 b19 清理 |
 | [REALRUN-2026-12-09-seeds.md](REALRUN-2026-12-09-seeds.md) | 1209 首轮成功种子的站点详情页清单（78 颗） |
