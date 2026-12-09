@@ -12,8 +12,9 @@
 | [RELEASE.md](RELEASE.md) | 本机出 release 包、覆盖 deploy、写 BUILD-INFO 的流程 |
 | [COVERAGE-2026-12-07.md](COVERAGE-2026-12-07.md) | 本轮生产口径覆盖率快照 |
 | [PYTHON-INDEX.md](PYTHON-INDEX.md) | Python 版行为规格基线，Rust 对齐依据 |
-| [REALRUN-2026-12-09.md](REALRUN-2026-12-09.md) | 最近一次真实配置辅种、错误页修复与 b19 清理 |
-| [REALRUN-2026-12-09-seeds.md](REALRUN-2026-12-09-seeds.md) | 本次运行成功种子的站点详情页清单 |
+| [REALRUN-2026-12-09.md](REALRUN-2026-12-09.md) | 最近一次真实配置辅种、错误页修复、0.2.7 复核与 b19 清理 |
+| [REALRUN-2026-12-09-seeds.md](REALRUN-2026-12-09-seeds.md) | 1209 首轮成功种子的站点详情页清单（78 颗） |
+| [REALRUN-2026-12-09-1227-seeds.md](REALRUN-2026-12-09-1227-seeds.md) | 0.2.7 复核轮 qB 实际新增种子详情页清单（65 颗） |
 
 `deploy/BUILD-INFO.txt` 是部署产物对应哪次提交、哪个 sha256 的唯一标记，不放进 docs。
 
