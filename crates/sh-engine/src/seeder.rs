@@ -77,19 +77,32 @@ fn is_serious_error(reason: &str) -> bool {
 }
 
 /// qB add 返回成功后，torrents/info 可能有短暂可见性延迟。
-/// 短轮询确认目标种子确实出现，避免把真实成功误判成失败。
-async fn qb_torrent_exists_with_retry(dl: &DownloaderClient, info_hash: &str) -> bool {
-    const ATTEMPTS: usize = 8;
-    const DELAY_MS: u64 = 250;
-    for attempt in 0..ATTEMPTS {
-        if dl.qb_torrent_exists(info_hash).await {
+/// 实测 43k 种子时 2 秒窗口会漏掉刚写入的种子；这里给 4 秒预算。
+async fn wait_until_visible<F, Fut>(mut check: F, attempts: usize, delay: Duration) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for attempt in 0..attempts {
+        if check().await {
             return true;
         }
-        if attempt + 1 < ATTEMPTS {
-            tokio::time::sleep(Duration::from_millis(DELAY_MS)).await;
+        if attempt + 1 < attempts {
+            tokio::time::sleep(delay).await;
         }
     }
     false
+}
+
+async fn qb_torrent_exists_with_retry(dl: &DownloaderClient, info_hash: &str) -> bool {
+    const ATTEMPTS: usize = 16;
+    const DELAY_MS: u64 = 250;
+    wait_until_visible(
+        || dl.qb_torrent_exists(info_hash),
+        ATTEMPTS,
+        Duration::from_millis(DELAY_MS),
+    )
+    .await
 }
 
 /// 引擎运行参数（runner/scheduler 传入）。
@@ -1463,5 +1476,51 @@ mod tests {
         settle_piece(&mut outcome, false, by_site.clone());
         assert_eq!(outcome.failed, 2);
         assert_eq!(outcome.failed_by_site, by_site);
+    }
+
+    #[tokio::test]
+    async fn qb_visibility_retries_until_torrent_appears() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let check_calls = calls.clone();
+        let visible = wait_until_visible(
+            || {
+                let check_calls = check_calls.clone();
+                async move {
+                    let n = check_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    n >= 3
+                }
+            },
+            5,
+            Duration::ZERO,
+        )
+        .await;
+
+        assert!(visible);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn qb_visibility_gives_up_after_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let check_calls = calls.clone();
+        let visible = wait_until_visible(
+            || {
+                let check_calls = check_calls.clone();
+                async move {
+                    check_calls.fetch_add(1, Ordering::SeqCst);
+                    false
+                }
+            },
+            3,
+            Duration::ZERO,
+        )
+        .await;
+
+        assert!(!visible);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 }
