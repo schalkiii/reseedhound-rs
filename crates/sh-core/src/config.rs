@@ -23,7 +23,8 @@ pub mod defaults {
     pub const GLOBAL_RETRY_COUNT: u32 = 2;
     pub const GLOBAL_RETRY_DELAY: f64 = 2.0;
     pub const GLOBAL_MODE: &str = "pieces_hash";
-    pub const GLOBAL_DOWNLOAD_LIMIT_PER_SITE: usize = 50;
+    pub const GLOBAL_DOWNLOAD_LIMIT_PER_SITE: usize = 100;
+    pub const GLOBAL_SITE_QUERY_TTL_HOURS: f64 = 14.0;
     pub const DB_PATH: &str = "data/cache.db";
     pub const LOG_LEVEL: &str = "INFO";
     pub const LOG_FILE: &str = "logs/reseed.log";
@@ -68,6 +69,8 @@ pub struct GlobalSection {
     pub mode: Option<String>,
     /// 每站每轮下载上限（下载 .torrent 即消耗站点配额，超限熔断）
     pub download_limit_per_site: Option<usize>,
+    /// 阶段2「确认无匹配」负缓存有效期（小时）
+    pub site_query_ttl_hours: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -214,6 +217,7 @@ fn known_keys(section: &str) -> Option<&'static [&'static str]> {
             "retry_delay",
             "mode",
             "download_limit_per_site",
+            "site_query_ttl_hours",
         ],
         "db" => &["path"],
         "log" => &["level", "file"],
@@ -443,11 +447,24 @@ impl Config {
         g.mode = Some(mode.to_string());
     }
 
-    /// 每站每轮下载上限（默认 50）：历史缺失/海量匹配时防止单轮打爆站点小时配额
+    /// 每站每轮下载上限（默认 100）：历史缺失/海量匹配时防止单轮打爆站点小时配额
     pub fn download_limit_per_site(&self) -> usize {
         self.global()
             .download_limit_per_site
             .unwrap_or(defaults::GLOBAL_DOWNLOAD_LIMIT_PER_SITE)
+    }
+
+    /// 阶段2 负缓存有效期（秒，默认 14 小时）。
+    ///
+    /// 调度间隔默认 12 小时，14 小时留出 2 小时余量：下一轮仍能复用缓存，
+    /// 又不会跨过两轮才重新检查，站点后补种子最多延迟约 14 小时发现。
+    pub fn site_query_ttl_secs(&self) -> i64 {
+        let hours = self
+            .global()
+            .site_query_ttl_hours
+            .unwrap_or(defaults::GLOBAL_SITE_QUERY_TTL_HOURS)
+            .max(1.0);
+        (hours * 3600.0).round() as i64
     }
 
     pub fn db_path(&self) -> String {
@@ -723,6 +740,7 @@ static EMPTY_GLOBAL: GlobalSection = GlobalSection {
     retry_delay: None,
     mode: None,
     download_limit_per_site: None,
+    site_query_ttl_hours: None,
 };
 
 static EMPTY_DOWNLOADER: DownloaderSection = DownloaderSection {
@@ -920,7 +938,8 @@ mod tests {
             "full",
             "global:\n  concurrency: 8\n  batch_size: 50\n  api_timeout: 12.5\n  \
              download_timeout: 9.5\n  download_interval: 1.5\n  retry_count: 4\n  \
-             retry_delay: 0.5\n  mode: jackett\n  download_limit_per_site: 12\n\
+             retry_delay: 0.5\n  mode: jackett\n  download_limit_per_site: 12\n  \
+             site_query_ttl_hours: 6.5\n\
              db: {path: data/custom.db}\n\
              log: {level: DEBUG, file: logs/custom.log}\n\
              scheduler: {enabled: true, interval_minutes: 2, startup_delay: 3, run_on_start: false}\n\
@@ -947,6 +966,7 @@ mod tests {
         assert_eq!(cfg.retry_delay(), 0.5);
         assert_eq!(cfg.operation_mode(), "jackett");
         assert_eq!(cfg.download_limit_per_site(), 12);
+        assert_eq!(cfg.site_query_ttl_secs(), 23_400);
         assert!(cfg.scheduler_enabled());
         assert_eq!(cfg.scheduler_interval_seconds(), 120.0);
         assert_eq!(cfg.scheduler_startup_delay(), 3.0);
@@ -1014,6 +1034,10 @@ mod tests {
         assert_eq!(
             cfg.download_limit_per_site(),
             defaults::GLOBAL_DOWNLOAD_LIMIT_PER_SITE
+        );
+        assert_eq!(
+            cfg.site_query_ttl_secs(),
+            (defaults::GLOBAL_SITE_QUERY_TTL_HOURS * 3600.0) as i64
         );
         assert_eq!(cfg.scheduler_enabled(), defaults::SCHEDULER_ENABLED);
         assert_eq!(

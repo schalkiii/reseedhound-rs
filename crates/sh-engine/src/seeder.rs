@@ -62,12 +62,11 @@ pub const SERIOUS_ERRORS: &[&str] = &[
 const MAX_SERIOUS_ERRORS: usize = 3;
 const MAX_TIMEOUT_ERRORS: usize = 30;
 
-/// 阶段2 站点「已查过且无匹配」负缓存有效期。
-///
-/// 24 小时是保守值：站点后补的种子最多延迟一天发现；换取重复轮次不再把
-/// 全部待查种子重发给每个站点。只缓存明确成功且响应里没有的 hash，
-/// 429/403/超时等不确定结果绝不写入。
-const SITE_QUERY_TTL_SECS: i64 = 24 * 60 * 60;
+// 阶段2 站点「已查过且无匹配」负缓存有效期由配置决定（默认 14 小时）。
+//
+// 14 小时对应默认 12 小时调度间隔并留 2 小时余量：站点后补的种子最多延迟
+// 约 14 小时发现，同时重复轮次不再把全部待查种子重发给每个站点。只缓存
+// 明确成功且响应里没有的 hash，429/403/超时等不确定结果绝不写入。
 
 fn reason_str(reason: &DownloadReason) -> String {
     reason.as_str()
@@ -608,7 +607,8 @@ impl ReseedEngine {
         let mut handles = Vec::new();
 
         // 先清过期负缓存，避免表随轮次无限增长；清理失败不影响查询。
-        if let Err(e) = self.cache.prune_site_query_cache(SITE_QUERY_TTL_SECS) {
+        let site_query_ttl = self.config.site_query_ttl_secs();
+        if let Err(e) = self.cache.prune_site_query_cache(site_query_ttl) {
             tracing::warn!("清理站点查询负缓存失败: {e}");
         }
 
@@ -632,12 +632,12 @@ impl ReseedEngine {
                 .filter(|ph| !exclude.contains(ph.as_str()))
                 .cloned()
                 .collect();
-            // 标准 pieces-hash 站点：近 24 小时已确认无匹配的 hash 不再重发。
+            // 标准 pieces-hash 站点：有效期内已确认无匹配的 hash 不再重发。
             // HDArea 走 info_hash 接口，暂时不接入负缓存。
             if !is_hdarea_site(site.api_type.as_deref().unwrap_or("")) {
                 match self
                     .cache
-                    .fresh_site_queries(&site.name, &site_hashes, SITE_QUERY_TTL_SECS)
+                    .fresh_site_queries(&site.name, &site_hashes, site_query_ttl)
                 {
                     Ok(fresh) if !fresh.is_empty() => {
                         let before = site_hashes.len();
@@ -904,7 +904,7 @@ impl ReseedEngine {
         let no_access_sites = Arc::new(Mutex::new(HashSet::new()));
         let site_serious_errors = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
         let site_timeout_errors = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
-        // 每站每轮下载上限（默认 50）：下载 .torrent 即消耗站点配额，超限熔断并提示
+        // 每站每轮下载上限（默认 100）：下载 .torrent 即消耗站点配额，超限熔断并提示
         let download_limit = self.config.download_limit_per_site() as u64;
         let site_download_counts = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
         let capped_sites = Arc::new(Mutex::new(HashSet::new()));
