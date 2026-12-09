@@ -54,7 +54,9 @@ fn success_re() -> &'static Regex {
 
 static HTML_FAIL_RE: OnceLock<Regex> = OnceLock::new();
 fn html_fail_re() -> &'static Regex {
-    HTML_FAIL_RE.get_or_init(|| Regex::new(r"下载返回HTML而非torrent: .*?原因: (\S+)").unwrap())
+    HTML_FAIL_RE.get_or_init(|| {
+        Regex::new(r"下载返回(?:HTML|文本错误)而非torrent: .*?原因: (\S+)").unwrap()
+    })
 }
 
 /// 单轮辅种汇总（来自"辅种完成"日志行）。
@@ -412,7 +414,8 @@ mod tests {
             "2026-11-01 00:00:01 [INFO] 站点 siteA 匹配到 12 个种子\n".to_string(),
             "2026-11-01 00:00:02 [INFO] 辅种成功: f.torrent -> siteA (id=1)\n".to_string(),
             "2026-11-01 00:00:03 [INFO] 下载超时: https://a.example.com/dl\n".to_string(),
-            "2026-11-01 00:00:04 [INFO] 辅种完成: 扫描=10, 去重=1, 新=9, 匹配=12, 追踪器跳过=2, 成功=1, 失败=1, 死种=0\n".to_string(),
+            "2026-11-01 00:00:04 [WARN] 下载返回文本错误而非torrent: https://a.example.com/dl (Content-Type: text/plain, 大小: 25, 原因: auth_required)\n".to_string(),
+            "2026-11-01 00:00:05 [INFO] 辅种完成: 扫描=10, 去重=1, 新=9, 匹配=12, 追踪器跳过=2, 成功=1, 失败=2, 死种=0\n".to_string(),
         ]
         .concat()
     }
@@ -436,11 +439,11 @@ mod tests {
         let (_, site_a) = &per_site[0];
         assert_eq!(site_a.matched, 12);
         assert_eq!(site_a.success, 1);
-        assert_eq!(site_a.failed, 1); // 下载超时按 URL 域名归因
+        assert_eq!(site_a.failed, 2); // 下载超时 + 文本错误按 URL 域名归因
 
         let report = generate_report(&per_site, &runs, since);
         assert!(report.contains("运行轮次: **1**"), "{report}");
-        assert!(report.contains("| siteA | 12 | 1 | 1 | 0 |"), "{report}");
+        assert!(report.contains("| siteA | 12 | 1 | 2 | 0 |"), "{report}");
         fs::remove_file(&log).ok();
     }
 

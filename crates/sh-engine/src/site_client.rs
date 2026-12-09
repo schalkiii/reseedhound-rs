@@ -21,7 +21,11 @@ pub fn detect_html_reason(data: &[u8]) -> Option<&'static str> {
     let text = String::from_utf8_lossy(data);
     let t = text.as_ref();
     // 顺序即优先级，与 Python 列表序一致
-    if t.contains("没有权限") || t.contains("无权访问") || t.contains("无权限") {
+    if t.contains("没有权限")
+        || t.contains("没有该权限")
+        || t.contains("无权访问")
+        || t.contains("无权限")
+    {
         return Some("permission_denied");
     }
     let lower = t.to_lowercase();
@@ -42,10 +46,17 @@ pub fn detect_html_reason(data: &[u8]) -> Option<&'static str> {
     // Python 正则 sign.?in 兼容 sign in / sign-in / signin 三种形式
     if t.contains("未登录")
         || t.contains("请登录")
+        || t.contains("账号被禁用")
+        || t.contains("账号已停用")
+        || t.contains("帐号被禁用")
+        || t.contains("帐号已停用")
         || lower.contains("login")
         || lower.contains("sign in")
         || lower.contains("sign-in")
         || lower.contains("signin")
+        || lower.contains("account disabled")
+        || lower.contains("account suspended")
+        || lower.contains("account banned")
     {
         return Some("auth_required");
     }
@@ -57,6 +68,30 @@ pub fn detect_html_reason(data: &[u8]) -> Option<&'static str> {
         return Some("forbidden");
     }
     None
+}
+
+/// 短文本错误页：账号被停用/封禁。常见站点直接返回
+/// `account disabled or parked`，不是 torrent；识别为凭据错误，避免每颗种子重复下载。
+pub fn detect_text_auth_error(data: &[u8]) -> Option<&'static str> {
+    if data.len() > 500 {
+        return None;
+    }
+    let text = String::from_utf8_lossy(data);
+    let lower = text.to_lowercase();
+    if lower.contains("account disabled")
+        || lower.contains("account has been disabled")
+        || lower.contains("account suspended")
+        || lower.contains("account banned")
+        || text.contains("账号被禁用")
+        || text.contains("账号已停用")
+        || text.contains("账号停用")
+        || text.contains("帐号被禁用")
+        || text.contains("帐号已停用")
+    {
+        Some("auth_required")
+    } else {
+        None
+    }
 }
 
 /// 按字节上限截取字符串前缀，保证不切断 UTF-8 字符。
@@ -539,6 +574,14 @@ impl SiteClient {
             return (None, DownloadReason::HtmlReason("unknown".into()));
         }
 
+        if let Some(reason) = detect_text_auth_error(&data) {
+            tracing::warn!(
+                "下载返回文本错误而非torrent: {url} (Content-Type: {content_type}, 大小: {}, 原因: {reason})",
+                data.len()
+            );
+            return (None, DownloadReason::HtmlReason(reason.to_string()));
+        }
+
         if let Some(delay) = is_likely_text_error(&data) {
             tracing::warn!(
                 "下载返回文本错误而非torrent: {url} (Content-Type: {content_type}, 大小: {})",
@@ -752,6 +795,14 @@ mod tests {
             Some("permission_denied")
         );
         assert_eq!(
+            detect_html_reason("你没有该权限！".as_bytes()),
+            Some("permission_denied")
+        );
+        assert_eq!(
+            detect_html_reason(b"account disabled or parked"),
+            Some("auth_required")
+        );
+        assert_eq!(
             detect_html_reason("该种子已删除".as_bytes()),
             Some("torrent_deleted")
         );
@@ -806,6 +857,19 @@ mod tests {
         // 超长 → None
         let long = vec![b'a'; 600];
         assert_eq!(is_likely_text_error(&long), None);
+    }
+
+    #[test]
+    fn account_disabled_text_is_auth_error() {
+        assert_eq!(
+            detect_text_auth_error(b"account disabled or parked"),
+            Some("auth_required")
+        );
+        assert_eq!(
+            detect_text_auth_error("账号已停用".as_bytes()),
+            Some("auth_required")
+        );
+        assert_eq!(detect_text_auth_error(b"normal response"), None);
     }
 
     #[tokio::test]
@@ -957,6 +1021,7 @@ mod tests {
                 Vec::new(),
                 "<html>对不起，您没有权限下载</html>".as_bytes().to_vec(),
             ),
+            "/account" => (200, Vec::new(), b"account disabled or parked".to_vec()),
             "/short" => (200, Vec::new(), b"x".to_vec()),
             "/rate" => (
                 429,
@@ -982,6 +1047,11 @@ mod tests {
         assert!(client.dead_cache.is_dead("Mock", 2).await);
         let (_, dead) = client.try_download(&url("/html"), "Mock", 2).await;
         assert_eq!(dead, DownloadReason::DeadCached);
+
+        let (data, reason) = client.get_bytes(&url("/account"), "Mock", 6).await;
+        assert!(data.is_none());
+        assert_eq!(reason, DownloadReason::HtmlReason("auth_required".into()));
+        assert!(!client.dead_cache.is_dead("Mock", 6).await);
 
         let (_, reason) = client.get_bytes(&url("/short"), "Mock", 3).await;
         assert_eq!(reason, DownloadReason::TooShort);
