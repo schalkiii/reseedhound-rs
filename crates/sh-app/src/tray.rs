@@ -90,6 +90,11 @@ pub fn run_tray(
     let mut last_tooltip = String::new();
 
     loop {
+        // tray-icon 的 Windows 后端把点击、右键菜单和 WM_TIMER 都投递到它自己创建的
+        // 隐藏窗口；这个线程必须自己泵消息，否则图标能显示，但双击和右键菜单永远
+        // 收不到（此前只 try_recv 事件，没有 PeekMessage）。
+        pump_thread_messages();
+
         let enabled = scheduler_on.load(Ordering::Relaxed);
         if enabled != last_scheduler_on {
             pause.set_enabled(enabled);
@@ -149,6 +154,29 @@ pub fn run_tray(
     }
     Ok(())
 }
+
+/// 在当前托盘线程泵 Windows 消息。
+///
+/// tray-icon 的 Windows 实现会创建一个隐藏窗口，托盘点击、右键菜单、tooltip 定时器
+/// 都以窗口消息形式投递到该窗口；只轮询 `TrayIconEvent::receiver()` 不够，必须把
+/// 消息从线程队列取出并 Dispatch，隐藏窗口的 WndProc 才有机会运行。
+#[cfg(windows)]
+fn pump_thread_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
+    };
+
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn pump_thread_messages() {}
 
 /// 托盘图标复用应用图标：32px PNG 已随 assets 打包，避免托盘是旧十字、
 /// 任务栏是猎犬的两套身份。
