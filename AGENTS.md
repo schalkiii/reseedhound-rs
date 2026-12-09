@@ -7,11 +7,11 @@ PT 站辅种引擎的 Rust 全量重写（原 Python 版见 `D:/workspace/SeedHo
 ## 怎么跑
 
 ```bash
-cargo build --release          # 产物 target/release/
+cargo build --release          # 产物 Z:/rust_target/release/（Windows 本机）
 cargo test --workspace         # 216 个测试
 cargo clippy --workspace --all-targets   # 项目代码应保持 0 警告
-./target/release/reseedhound-gui.exe    # GUI（无配置时进首启向导）
-./target/release/reseedhound.exe        # CLI（无参数=启动 GUI）
+Z:/rust_target/release/reseedhound-gui.exe    # GUI（无配置时进首启向导）
+Z:/rust_target/release/reseedhound.exe        # CLI（无参数=启动 GUI）
 ```
 
 配置：`config.yaml` / `sites.yaml` 放 exe 同目录（模板见 `crates/sh-app/assets/*.example.yaml`）。
@@ -39,20 +39,21 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 - `crates/sh-app/assets` + `build.rs`：应用图标源图、ICO、资源模板；`build.rs` 用 `Cargo.toml` 版本生成 `VERSIONINFO` 后嵌入
 - 命名与结构遵循：描述性命名、集中参数管理、精确类型、拒绝冗余（对齐用户 RTL 代码规范）
 - 文档入口：`docs/README.md`（当前权威与历史快照的边界）；根 `README.md` 面向用户
+- 构建目录：Windows 本机 Cargo 的 `target` 固定到 `Z:\rust_target`，由用户级 `%CARGO_HOME%\config.toml` 的 `build.target-dir` 设置；仓库 `.cargo/config.toml` 不写死机器路径，CI/Linux 继续用默认 `target`。发布构建从 `Z:\rust_target\release` 取 exe。
 
 ## 运维红线
 
 - `deploy/data/cache.db` 是长期资产（`reseed_history` 是辅种主防线），禁止用空库或测试库覆盖；任何合并/清理前先核对 `reseed_history` 条目数，千级以上才是真实历史。
 - 只用 `config.yaml` 里 `downloader.torrent_dir` 指向的 qB 5.3.0 运行实例；`qBittorrent_4.6.7_portable` 是历史备份，不碰。
 - 真实站点验证克制：PT 站解封前不做真实站点验证；麒麟只做单站点、小批量；本地基准用 `--dry-run --site __none__`，不发站点请求。
-- 提交门禁：commit 前必须 `cargo test --workspace` + `cargo clippy --workspace --all-targets` 全绿；push 钩子在本机 WSL 下会忽略 `CARGO_TARGET_DIR` 并写满 D 盘，只有本地等效门禁已通过时才可 `git push --no-verify`，并在汇报里写明理由。pre-commit 的密钥扫描会把「从 config 里取 passkey 的 let 语句」误判成密钥，遇到时同样 `--no-verify` 并写明理由，不要为此改代码绕过。
+- 提交门禁：commit 前必须 `cargo test --workspace` + `cargo clippy --workspace --all-targets` 全绿；push 钩子在本机 WSL 下把 `CARGO_TARGET_DIR` 指到 `/mnt/z/rust_target/wsl`，避免写 D 盘；只有本地等效门禁已通过时才可 `git push --no-verify`，并在汇报里写明理由。pre-commit 的密钥扫描会把「从 config 里取 passkey 的 let 语句」误判成密钥，遇到时同样 `--no-verify` 并写明理由，不要为此改代码绕过。
 - CI 门禁：`.github/workflows/ci.yml` 在 push / PR 跑 fmt、Linux 核心测试 + clippy、Windows 全量 test + clippy + release 构建，工具链固定 Rust 1.100.0。push 后核实 `gh run list -L 3`。
 - `deploy/BUILD-INFO.txt` 是判断部署 exe 对应哪次提交的唯一依据；发布/覆盖后同步 exe 大小与 sha256。
 
 ## 当前状态与下一步
 
 - 版本与门禁：部署版本为 `0.2.10`（已构建并覆盖 `deploy`；v0.2.10 release 见 <https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.10>，0.2.8/0.2.9 未单独发版）。全量 216 个测试通过（app 75 / core 45 / engine 82 / 集成 14），clippy 0 警告；覆盖率沿用 2026-12-07 快照，本轮未重算：按“只在真正的 `#[cfg(test)] mod tests` 前截断”的生产口径，`sh-core + sh-engine` 行覆盖率 80.34%（3,640 / 4,531），`sh-app` 62.57%（2,411 / 3,853），全 workspace 70.46%（6,051 / 8,588），详见 `docs/COVERAGE-2026-12-07.md`。
-- 部署产物：`deploy` 当前为 0.2.10 构建（提交 `5e68cf1`，CLI 9,375,744 字节 sha256 `8DC6E656...D49FC`，GUI 16,151,040 字节 sha256 `EE0968FA...4EF799`），旧 0.2.9/0.2.8/0.2.7 备份在 `deploy/backup-0.2.9-20261209`、`backup-0.2.8-20261209` 和 `backup-0.2.7-20261209`；提交、构建时间、两个 exe 的大小与 sha256 以 `deploy/BUILD-INFO.txt` 为准。GitHub `v0.2.10` release 资产与 `deploy` 一致；`v0.2.7` 是上一份单独发布的旧版本。
+- 部署产物：`deploy` 当前为 0.2.10 构建（提交 `5e68cf1`，CLI 9,375,744 字节 sha256 `8DC6E656...D49FC`，GUI 16,151,040 字节 sha256 `EE0968FA...4EF799`），旧 0.2.9/0.2.8 备份在 `deploy/backup-0.2.9-20261209`、`backup-0.2.8-20261209`；提交、构建时间、两个 exe 的大小与 sha256 以 `deploy/BUILD-INFO.txt` 为准。GitHub `v0.2.10` release 资产与 `deploy` 一致；`v0.2.7` 是上一份单独发布的旧版本。
 - 已完成：三阶段引擎、CLI、首启向导、设置页、托盘、文件日志、周报、死站检测；2026-12-04 GUI 收口（日志自动跟随+可拖滚动条、猎犬 exe 图标、单实例、关闭到托盘、托盘菜单、悬停状态、单击/双击打开、暂停/恢复调度）；运行历史（`run_history` 最近 200 轮，仪表盘“最近”与“历史”页）；首次收进托盘提示（只提示一次，exe 版本资源同步）；日志面板（过滤、暂停/恢复跟随、清空显示、导出当前视图，导出防覆盖）；2026-12-07 站点配置修复（顶格 YAML 追加不再破坏缩进；设置页与首启向导增加 API Key，HDArea 凭据可见；`yinghuapt` 站点已写入 `deploy/sites.yaml`）。
 - 2026-12-08 樱花修复：`404/410/html_not_found` 不再熔断整站，404 写 15 天死种缓存；qB 添加后短轮询回查，全量列表读取失败降级为单查。单站验证 qB 确认 16 个 yinghuapt 种子，详见 `docs/REALRUN-2026-12-08.md`。
 - 2026-12-09 托盘修复：托盘线程每轮泵 Windows 消息（`PeekMessageW` / `TranslateMessage` / `DispatchMessageW`），修复双击不唤醒窗口、右键不出菜单；本机用托盘回调消息回放验证双击显示主窗口、右键菜单 owner 为 GUI 进程，提交 `91a40b9`。
@@ -66,5 +67,5 @@ CLI 命令面：`reseed`（scheduler.enabled=true 时自动切定时）/ `schedu
 - 上一轮：2026-12-08 全站扫描 43,073 / 匹配 440 / 成功 0 / 失败 110 / 已在下载器 111 / 跳过 93 / 死种 182，总耗时 29 分 34 秒；16 个樱花种子已在前两轮单站运行中入库，本轮没有新增。
 - 更早一轮：2026-12-02 qB 5.3.0 真实配置扫描 42,608 / 匹配 524 / 成功 42 / 失败 33（其中 28 个 sbpt 账号停用），总耗时 30 分 49 秒；详见 `docs/REALRUN-2026-12-02.md`。
 - 移植遗留：无（qB 5.x 与 CookieCloud 均已真机验证）。同一 info_hash 已在 qB 时只记“已在下载器”，不补新站 tracker，与 Python 版一致；qB 不允许同 hash 建第二颗。后续功能按 `docs/ROADMAP-2026-12-04.md` 推进：0.2.10 发布收尾与可选的开机自启。
-- 构建提示：release 需要 `GPUI_FXC_PATH` 指向 `fxc.exe`（本机 `D:\workspace\sdk-fxc\cpp\c\bin\10.0.26100.0\x64\fxc.exe`）；`assets/app.rc` 是模板，`build.rs` 用 `Cargo.toml` 版本生成版本资源；GNU 工具链需要 `windres.exe`，MSVC 下需要 `rc.exe`。默认产物在项目 `target/`；D 盘空间紧张时用 `CARGO_TARGET_DIR=C:\cargo-target\reseedhound-rs`。
+- 构建提示：release 需要 `GPUI_FXC_PATH` 指向 `fxc.exe`（本机 `D:\workspace\sdk-fxc\cpp\c\bin\10.0.26100.0\x64\fxc.exe`）；`assets/app.rc` 是模板，`build.rs` 用 `Cargo.toml` 版本生成版本资源；GNU 工具链需要 `windres.exe`，MSVC 下需要 `rc.exe`。Windows 本机默认产物在 `Z:\rust_target\`，由用户级 Cargo 配置指定；CI/Linux 用默认 `target/`。
 - git：远程 <https://github.com/schalkiii/reseedhound-rs>（Public），提交身份 `schalkiii@github.com`；v0.2.10 release 已发布（<https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.10>），v0.2.7 为上一份旧版（<https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.7>），v0.2.6 页面标注 sbpt 已知问题。

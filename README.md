@@ -54,7 +54,7 @@ reseedhound gui             # 启动图形界面 + 托盘
 cargo build --release
 ```
 
-产物：`target/release/reseedhound.exe` + `target/release/reseedhound-gui.exe`。
+产物：Windows 本机在 `Z:\rust_target\release\reseedhound.exe` + `Z:\rust_target\release\reseedhound-gui.exe`（用户级 Cargo 配置）；其他平台在 `target/release/` 下。
 GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需要 `fxc.exe`（Windows SDK
 自带），没有 SDK 时设置 `GPUI_FXC_PATH` 指向已有的 fxc。`assets/app.rc` 是资源模板，
 `build.rs` 会用 `Cargo.toml` 的版本号替换 `VERSIONINFO` 占位符，再把图标和版本信息嵌入 exe；

@@ -16,8 +16,8 @@
 
 ```powershell
 cd D:\workspace\reseedhound-rs
-# 可选：D 盘空间不足时把产物放到 C 盘；默认用项目 target/
-$env:CARGO_TARGET_DIR = 'C:\cargo-target\reseedhound-rs'
+# Windows 本机 target 已由用户级 Cargo 配置指向 Z:\rust_target，无需再设 CARGO_TARGET_DIR
+# 其他机器/CI 使用默认 target；临时覆盖时才设置 CARGO_TARGET_DIR
 $env:GPUI_FXC_PATH = 'D:\workspace\sdk-fxc\cpp\c\bin\10.0.26100.0\x64\fxc.exe'
 
 cargo fmt --all -- --check
@@ -28,8 +28,7 @@ cargo build --release --workspace --locked
 
 ## 产物与标记
 
-- `target\release\reseedhound.exe`、`reseedhound-gui.exe`；如果设置了 `CARGO_TARGET_DIR`，
-  产物在对应目录的 `release\` 下
+- Windows 本机：`Z:\rust_target\release\reseedhound.exe`、`reseedhound-gui.exe`；其他平台默认在 `target\release\`；临时设置过 `CARGO_TARGET_DIR` 时，产物在对应目录的 `release\` 下
 - 复制到 `deploy\`（与 `config.yaml` / `sites.yaml` 同目录），覆盖旧 exe
 - 写 `deploy\BUILD-INFO.txt`：commit、构建时间、rustc 版本、fxc 路径、测试数、两个 exe 的
   大小与 sha256。`deploy/` 不入库，这份文件是判断「部署的 exe 对应哪次提交」的唯一依据

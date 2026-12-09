@@ -1,2 +1,2 @@
-[build]
-target-dir = "target"
+# Local Windows target-dir is set in the user-level Cargo config (Z:/rust_target).
+# Keep this file free of machine-specific paths so CI/Linux use the default `target`.
