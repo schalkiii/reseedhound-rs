@@ -125,6 +125,16 @@ pub struct RunOptions {
     pub no_feishu: bool,
 }
 
+/// 添加返回成功、但短轮询窗口内还没在 qB 看到的种子。
+/// 不立刻按失败计，留到阶段3 末尾用一次全量快照对账。
+struct PendingVerify {
+    pieces_hash: String,
+    site_name: String,
+    torrent_id: i64,
+    info_hash: String,
+    file_name: String,
+}
+
 /// 单颗种子的阶段3结果（跨 spawn 聚合，避免逐个字段拆元组）。
 #[derive(Default)]
 struct TaskOutcome {
@@ -135,6 +145,7 @@ struct TaskOutcome {
     already: u64,
     succeeded: u64,
     succeeded_by_site: HashMap<String, u64>,
+    pending_verify: Vec<PendingVerify>,
 }
 
 /// 收口单颗种子的失败统计（对齐 Python：任一站点成功则丢弃本次失败计数）。
@@ -1011,6 +1022,7 @@ impl ReseedEngine {
 
         let total_entries = handles.len();
         let mut entries_done = 0usize;
+        let mut pending_verify = Vec::new();
         for h in handles {
             match h.await {
                 Ok(outcome) => {
@@ -1018,6 +1030,7 @@ impl ReseedEngine {
                     stats.already_in_downloader += outcome.already;
                     stats.failed_count += outcome.failed;
                     stats.succeeded_count += outcome.succeeded;
+                    pending_verify.extend(outcome.pending_verify);
                     for (site, cnt) in outcome.succeeded_by_site {
                         *stats.site_succeeded.entry(site).or_insert(0) += cnt;
                     }
@@ -1041,7 +1054,99 @@ impl ReseedEngine {
                 tracing::info!("[阶段3] 进度 {entries_done}/{total_entries} 颗种子");
             }
         }
+
+        if !pending_verify.is_empty() {
+            self.reconcile_pending_verify(pending_verify, stats).await;
+        }
         Ok(())
+    }
+
+    /// 用逐颗单查对账「add 成功但短轮询没看到」的种子。
+    ///
+    /// 批量添加几百颗种子时，qB 写入可能有数秒延迟；逐颗继续等 4 秒太贵。
+    /// 这里等阶段3 全部添加完，再对少量待对账种子补查一次，仍查不到才计失败；
+    /// 比再拉一次 90 MB 的 `torrents/info` 全量快照便宜得多。
+    async fn reconcile_pending_verify(&self, pending: Vec<PendingVerify>, stats: &mut ReseedStats) {
+        let total = pending.len();
+        tracing::info!("[阶段3] 对账 {total} 颗添加成功但短轮询不可见的种子...");
+        let dl = self.downloader.read().await.clone();
+        let Some(dl) = dl else {
+            for item in pending {
+                stats.failed_count += 1;
+                *stats.site_failed.entry(item.site_name.clone()).or_insert(0) += 1;
+                tracing::warn!(
+                    "阶段末对账失败（下载器不可用）: {} (站点: {}, id={})",
+                    item.file_name,
+                    item.site_name,
+                    item.torrent_id
+                );
+            }
+            return;
+        };
+
+        // 同一颗种子可能在多个站点都 add 成功但都不可见；按 pieces_hash 分组，
+        // 只要有一个 info_hash 在 qB 里，这颗种子只记一次成功。
+        let mut groups: HashMap<String, Vec<PendingVerify>> = HashMap::new();
+        for item in pending {
+            groups
+                .entry(item.pieces_hash.clone())
+                .or_default()
+                .push(item);
+        }
+        for (pieces_hash, items) in groups {
+            let mut hit = None;
+            for item in &items {
+                // 两查：先立即查一次，仍没有就等 300ms 再查一次。
+                if dl.qb_torrent_exists(&item.info_hash).await {
+                    hit = Some(item);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if dl.qb_torrent_exists(&item.info_hash).await {
+                    hit = Some(item);
+                    break;
+                }
+            }
+            if let Some(item) = hit {
+                stats.succeeded_count += 1;
+                *stats
+                    .site_succeeded
+                    .entry(item.site_name.clone())
+                    .or_insert(0) += 1;
+                let _ =
+                    self.cache
+                        .add_reseed_record(&pieces_hash, &item.site_name, item.torrent_id);
+                tracing::info!(
+                    "阶段末对账补记成功: {} -> {} (id={}, target={})",
+                    item.file_name,
+                    item.site_name,
+                    item.torrent_id,
+                    item.info_hash
+                );
+                if self.config.downloader_flag(
+                    sh_core::config::DownloaderFlag::AutoStart,
+                    DownloaderRole::Destination,
+                ) {
+                    ensure_started(
+                        dl.as_ref(),
+                        &item.info_hash,
+                        &item.file_name,
+                        &item.site_name,
+                    )
+                    .await;
+                }
+            } else {
+                let item = &items[0];
+                stats.failed_count += 1;
+                *stats.site_failed.entry(item.site_name.clone()).or_insert(0) += 1;
+                tracing::warn!(
+                    "阶段末对账确认失败: {} (站点: {}, id={})，补查仍无此 hash",
+                    item.file_name,
+                    item.site_name,
+                    item.torrent_id
+                );
+            }
+        }
     }
 
     /// Jackett 阶段（对齐 Python _phase_jackett_search 的核心语义）。
@@ -1426,12 +1531,19 @@ impl PieceTask {
                         true
                     };
                     if !verified {
+                        // 批量添加时 qB 可能超过 4 秒才可见；先不判失败，
+                        // 阶段3 末尾用一次全量 torrents/info 快照对账。
+                        outcome.pending_verify.push(PendingVerify {
+                            pieces_hash: entry.pieces_hash.clone(),
+                            site_name: site_name.clone(),
+                            torrent_id: *torrent_id,
+                            info_hash: parsed.info_hash.clone(),
+                            file_name: entry.file_name.clone(),
+                        });
                         tracing::warn!(
-                            "qB 返回添加成功但多次回查仍未找到目标种子，按失败计: {} (站点: {site_name}, id={torrent_id})",
+                            "qB 返回添加成功但 4 秒内不可见，留到阶段末对账: {} (站点: {site_name}, id={torrent_id})",
                             entry.file_name
                         );
-                        outcome.failed += 1;
-                        *piece_failed_by_site.entry(site_name.clone()).or_insert(0) += 1;
                         continue;
                     }
                     piece_succeeded = true;
@@ -1480,6 +1592,10 @@ impl PieceTask {
         // Python 口径：一颗种子只要任一站点成功（含「已在下载器」），
         // 本次的失败不进入总失败/站点失败统计。
         settle_piece(&mut outcome, piece_succeeded, piece_failed_by_site);
+        // 这颗种子已通过别的站点成功（或确认已在下载器），待对账项不再影响统计。
+        if piece_succeeded {
+            outcome.pending_verify.clear();
+        }
         outcome.credential_failures = credential_failures;
         outcome
     }

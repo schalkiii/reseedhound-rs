@@ -63,8 +63,14 @@ struct MockState {
     download_body: Vec<u8>,
     /// 成功 add 后 qB 里出现的目标 info_hash（用于验证自动开始）
     add_hash: Option<String>,
+    /// 为 true 时，add 成功的 hash 只出现在无过滤的全量 `torrents/info`，
+    /// 单 hash 查询看不到，用于模拟 qB 批量添加后的可见性延迟。
+    deferred_visible_after: u64,
+    deferred_queries: AtomicU64,
     /// add 成功后动态出现的种子；与初始 `qb_torrents` 分开，阶段 2 仍只看初始列表
     added_torrents: Mutex<Vec<(String, String)>>,
+    /// 单 hash 查询不可见、全量快照可见的种子（模拟可见性延迟）
+    deferred_added_torrents: Mutex<Vec<(String, String)>>,
     /// 收到的请求：(method, path, body)
     requests: Mutex<Vec<(String, String, String)>>,
 }
@@ -198,10 +204,18 @@ fn qb_handler(state: &MockState, method: &str, path: &str, body: &str) -> Respon
                 .nth(1)
                 .map(|s| s.split('&').next().unwrap_or(s).to_ascii_lowercase());
             let added = state.added_torrents.lock().unwrap();
+            let deferred = state.deferred_added_torrents.lock().unwrap();
+            let defer_visible = if hash_filter.is_none() {
+                true
+            } else {
+                state.deferred_queries.fetch_add(1, Ordering::Relaxed) + 1
+                    >= state.deferred_visible_after
+            };
             let list: Vec<String> = state
                 .qb_torrents
                 .iter()
                 .chain(added.iter())
+                .chain(deferred.iter().filter(|_| defer_visible))
                 .filter(|(h, _)| {
                     hash_filter
                         .as_deref()
@@ -221,7 +235,12 @@ fn qb_handler(state: &MockState, method: &str, path: &str, body: &str) -> Respon
             let (status, body) = &state.add_response;
             if (200..300).contains(status) {
                 if let Some(hash) = &state.add_hash {
-                    let mut added = state.added_torrents.lock().unwrap();
+                    let target = if state.deferred_visible_after > 0 {
+                        &state.deferred_added_torrents
+                    } else {
+                        &state.added_torrents
+                    };
+                    let mut added = target.lock().unwrap();
                     if !added.iter().any(|(h, _)| h.eq_ignore_ascii_case(hash)) {
                         added.push((hash.clone(), "Z:/Downloads".into()));
                     }
@@ -477,6 +496,61 @@ async fn pipeline_adds_torrent_with_expected_form_fields() {
         .state
         .requests_matching("POST", "/api/v2/torrents/resume")
         .is_empty());
+}
+
+#[tokio::test]
+async fn pipeline_reconciles_add_success_not_visible_in_short_poll() {
+    let (pieces, local_info, _site_info, site_body) = seed_pair();
+    let pieces_hash = local_pieces_hash(&make_torrent(
+        "movie.mkv",
+        "http://tracker.example.com/announce",
+        &pieces,
+        1_000_000,
+    ));
+    let site_info = sh_core::parser::parse_bytes(&site_body, "site.torrent", "")
+        .unwrap()
+        .info_hash;
+    let qb_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.qb_torrents = vec![(local_info, "Z:/Downloads".into())];
+        inner.add_hash = Some(site_info);
+        // 前 16 次单查（4 秒短轮询）看不到，阶段末第 17 次补查看得到
+        inner.deferred_visible_after = 17;
+        Arc::new(inner)
+    };
+    let site_state = {
+        let mut inner = Arc::try_unwrap(MockState::new()).ok().unwrap();
+        inner.pieces_map.insert(pieces_hash, 307);
+        inner.download_body = site_body;
+        Arc::new(inner)
+    };
+    let h = build_harness(qb_state, site_state).await;
+    h.engine.start().await.unwrap();
+    let stats = h.engine.run(&RunOptions::default()).await.unwrap();
+    assert_eq!(stats.matched_count, 1);
+    assert_eq!(stats.succeeded_count, 1, "阶段末对账应补记为成功");
+    assert_eq!(stats.failed_count, 0, "短轮询失败不应在可对账时计失败");
+    let full_snapshots = {
+        let reqs = h.state.requests.lock().unwrap();
+        reqs.iter()
+            .filter(|(m, p, _)| {
+                m == "GET" && p.starts_with("/api/v2/torrents/info") && !p.contains("hashes=")
+            })
+            .count()
+    };
+    assert_eq!(full_snapshots, 1, "阶段末对账走单查，不再拉全量快照");
+    let single_queries = {
+        let reqs = h.state.requests.lock().unwrap();
+        reqs.iter()
+            .filter(|(m, p, _)| {
+                m == "GET" && p.starts_with("/api/v2/torrents/info") && p.contains("hashes=")
+            })
+            .count()
+    };
+    assert!(
+        single_queries >= 17,
+        "16 次短轮询 + 至少 1 次对账补查: {single_queries}"
+    );
 }
 
 /// qB 409：目标已在下载器，记为 already_in_downloader，不计失败、不重试。
