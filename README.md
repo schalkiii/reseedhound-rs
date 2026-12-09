@@ -6,7 +6,7 @@ qBittorrent / Transmission 做种。原生 exe、GPUI 图形界面、Windows 托
 
 ## 下载与运行
 
-Release 附两个 exe，放同一目录。当前版本：[v0.2.5](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.5)。
+Release 附两个 exe，放同一目录。当前版本：[v0.2.6](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.6)。
 
 ```
 reseedhound-gui.exe    # GUI（无配置时进首启向导）
@@ -64,7 +64,7 @@ GUI 基于 gpui 0.2（DirectX 渲染），仅支持 Windows。release 构建需�
 
 ```
 cargo fmt --all -- --check                    # 格式
-cargo test --workspace                        # 208 个测试
+cargo test --workspace                        # 209 个测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 

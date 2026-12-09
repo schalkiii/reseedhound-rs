@@ -1,6 +1,6 @@
 # 文档索引与权威边界
 
-> 2026-12-08。这个文件只解决一件事：同一件事有多份说法时，先看哪一份。
+> 2026-12-09。这个文件只解决一件事：同一件事有多份说法时，先看哪一份。
 
 ## 当前权威
 
@@ -12,7 +12,8 @@
 | [RELEASE.md](RELEASE.md) | 本机出 release 包、覆盖 deploy、写 BUILD-INFO 的流程 |
 | [COVERAGE-2026-12-07.md](COVERAGE-2026-12-07.md) | 本轮生产口径覆盖率快照 |
 | [PYTHON-INDEX.md](PYTHON-INDEX.md) | Python 版行为规格基线，Rust 对齐依据 |
-| [REALRUN-2026-12-08.md](REALRUN-2026-12-08.md) | 最近一次真实配置辅种与樱花修复验证 |
+| [REALRUN-2026-12-09.md](REALRUN-2026-12-09.md) | 最近一次真实配置辅种、错误页修复与 b19 清理 |
+| [REALRUN-2026-12-09-seeds.md](REALRUN-2026-12-09-seeds.md) | 本次运行成功种子的站点详情页清单 |
 
 `deploy/BUILD-INFO.txt` 是部署产物对应哪次提交、哪个 sha256 的唯一标记，不放进 docs。
 
@@ -23,6 +24,7 @@
 - [RUST-PLAN.md](RUST-PLAN.md) — 重写计划（已收口）
 - [AUDIT-2026-11-16.md](AUDIT-2026-11-16.md) — 前三轮审计
 - [REALRUN-2026-12-02.md](REALRUN-2026-12-02.md) — 2026-12-02 真实配置辅种运行快照
+- [REALRUN-2026-12-08.md](REALRUN-2026-12-08.md) — 2026-12-08 樱花修复验证与当轮运行快照
 - [AUDIT-REPORT-2026-11-17.md](AUDIT-REPORT-2026-11-17.md) — 第四轮审计
 - [AUDIT-REPORT-2026-12-02.md](AUDIT-REPORT-2026-12-02.md) — 2026-12-02 审计与配置差异
 - [AUDIT-REPORT-2026-12-02-R2.md](AUDIT-REPORT-2026-12-02-R2.md) — 2026-12-02 第二轮审计
