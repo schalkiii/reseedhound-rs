@@ -15,9 +15,6 @@
 | [PERF-2026-12-09-stage2-negative-cache.md](PERF-2026-12-09-stage2-negative-cache.md) | 阶段2 站点查询负缓存：设计、测试与生产对照 |
 | [FIX-2026-12-09-qb-visibility.md](FIX-2026-12-09-qb-visibility.md) | qB 批量添加后的可见性对账（0.2.9） |
 | [PYTHON-INDEX.md](PYTHON-INDEX.md) | Python 版行为规格基线，Rust 对齐依据 |
-| [REALRUN-2026-12-09.md](REALRUN-2026-12-09.md) | 最近一次真实配置辅种、错误页修复、0.2.7 复核与 b19 清理 |
-| [REALRUN-2026-12-09-seeds.md](REALRUN-2026-12-09-seeds.md) | 1209 首轮成功种子的站点详情页清单（78 颗） |
-| [REALRUN-2026-12-09-1227-seeds.md](REALRUN-2026-12-09-1227-seeds.md) | 0.2.7 复核轮 qB 实际新增种子详情页清单（65 颗） |
 
 `deploy/BUILD-INFO.txt` 是部署产物对应哪次提交、哪个 sha256 的唯一标记，不放进 docs。
 
@@ -26,6 +23,9 @@
 以下文档记录当时的事实和决策，不再代表当前状态。里面的测试数、版本号、待办、性能数字都只属于当时：
 
 - [RUST-PLAN.md](RUST-PLAN.md) — 重写计划（已收口）
+- [REALRUN-2026-12-09.md](REALRUN-2026-12-09.md) — 1209 首轮、错误页修复、0.2.7 复核与 b19 清理快照
+- [REALRUN-2026-12-09-seeds.md](REALRUN-2026-12-09-seeds.md) — 1209 首轮成功种子的站点详情页清单（78 颗）
+- [REALRUN-2026-12-09-1227-seeds.md](REALRUN-2026-12-09-1227-seeds.md) — 0.2.7 复核轮 qB 实际新增种子详情页清单（65 颗）
 - [AUDIT-2026-11-16.md](AUDIT-2026-11-16.md) — 前三轮审计
 - [REALRUN-2026-12-02.md](REALRUN-2026-12-02.md) — 2026-12-02 真实配置辅种运行快照
 - [REALRUN-2026-12-08.md](REALRUN-2026-12-08.md) — 2026-12-08 樱花修复验证与当轮运行快照

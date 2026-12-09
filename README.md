@@ -6,7 +6,7 @@ qBittorrent / Transmission 做种。原生 exe、GPUI 图形界面、Windows 托
 
 ## 下载与运行
 
-Release 附两个 exe，放同一目录。当前版本：[v0.2.7](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.7)。
+Release 附两个 exe，放同一目录。当前版本：[v0.2.10](https://github.com/schalkiii/reseedhound-rs/releases/tag/v0.2.10)。0.2.8 / 0.2.9 未单独发 release，0.2.10 一并包含。
 
 ```
 reseedhound-gui.exe    # GUI（无配置时进首启向导）
@@ -88,7 +88,8 @@ crates/
 
 - [docs/README.md](docs/README.md) — 文档索引、当前权威与历史快照的边界（先看这份）
 - [docs/ROADMAP-2026-12-04.md](docs/ROADMAP-2026-12-04.md) — 当前后续开发路线
-- [docs/REALRUN-2026-12-08.md](docs/REALRUN-2026-12-08.md) — 最近一次真实配置辅种与樱花修复验证
+- [docs/PERF-2026-12-09-stage2-negative-cache.md](docs/PERF-2026-12-09-stage2-negative-cache.md) — 阶段2 负缓存、0.2.10 配置调整与生产轮
+- [docs/FIX-2026-12-09-qb-visibility.md](docs/FIX-2026-12-09-qb-visibility.md) — qB 批量添加后的可见性对账
 - [docs/RELEASE.md](docs/RELEASE.md) — 本机出 release 包的步骤与产物标记
 - [docs/PYTHON-INDEX.md](docs/PYTHON-INDEX.md) — Python 版行为规格基线
 

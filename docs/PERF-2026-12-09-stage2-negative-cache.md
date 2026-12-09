@@ -44,8 +44,9 @@
 - 第一轮至少 1 次请求；
 - 第二轮请求数继续增加，证明失败结果没有写进负缓存。
 
-门禁：`cargo test --workspace` 215 个测试全过（app 75 / core 45 / engine 82 / 集成 13），
+门禁：当时 `cargo test --workspace` 215 个测试全过（app 75 / core 45 / engine 82 / 集成 13），
 `cargo clippy --workspace --all-targets -- -D warnings` 0 警告，`cargo fmt --all -- --check` 通过。
+后来加入 qB 对账测试，当前全量为 216 个（集成 14）。
 
 ### 真实单站回放（2026-12-09 14:53–14:57）
 
