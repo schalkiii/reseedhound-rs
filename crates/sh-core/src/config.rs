@@ -20,6 +20,8 @@ pub mod defaults {
     pub const GLOBAL_API_TIMEOUT: f64 = 60.0;
     pub const GLOBAL_DOWNLOAD_TIMEOUT: f64 = 15.0;
     pub const GLOBAL_DOWNLOAD_INTERVAL: f64 = 5.0;
+    /// 阶段2 站点 API 的基础间隔；实际间隔会按 429 自适应放大并持久化。
+    pub const GLOBAL_API_INTERVAL: f64 = 1.0;
     pub const GLOBAL_RETRY_COUNT: u32 = 2;
     pub const GLOBAL_RETRY_DELAY: f64 = 2.0;
     pub const GLOBAL_MODE: &str = "pieces_hash";

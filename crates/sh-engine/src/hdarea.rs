@@ -355,6 +355,7 @@ mod tests {
                 retry_count: 0,
                 retry_delay_secs: 0.0,
                 download_interval_secs: 0.0,
+                api_interval_secs: 0.0,
                 host_intervals: HashMap::new(),
                 site_cookies: HashMap::new(),
             },

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, RwLock, Semaphore};
 
 use sh_core::cache::TorrentCache;
-use sh_core::config::{Config, DownloaderRole};
+use sh_core::config::{defaults, Config, DownloaderRole};
 use sh_core::parser::{parse_bytes, scan_directory_with_cache, TorrentInfo};
 use sh_core::stats::ReseedStats;
 
@@ -236,9 +236,17 @@ impl ReseedEngine {
             retry_count: config.retry_count(),
             retry_delay_secs: config.retry_delay(),
             download_interval_secs: config.download_interval(),
+            api_interval_secs: defaults::GLOBAL_API_INTERVAL,
             host_intervals,
             site_cookies,
         };
+        let api_intervals = cache.load_host_rate_limits().unwrap_or_else(|e| {
+            tracing::warn!("读取站点 API 间隔失败，使用默认值: {e}");
+            HashMap::new()
+        });
+        if !api_intervals.is_empty() {
+            tracing::info!("载入 {} 个站点 API 自适应间隔", api_intervals.len());
+        }
         // 死种标记即写 SQLite 持久化（对齐 Python mark_dead → record_dead），
         // 跨轮次/跨重启生效，避免重复下载已知死种。
         let dead_cache = Arc::new(DeadTorrentCache::with_persist({
@@ -249,7 +257,19 @@ impl ReseedEngine {
                 }
             }
         }));
-        let client = Arc::new(SiteClient::new(sc, dead_cache.clone())?);
+        let client = Arc::new(SiteClient::new_with_rate_limits(
+            sc,
+            dead_cache.clone(),
+            api_intervals,
+            Some(Box::new({
+                let cache = cache.clone();
+                move |host, interval| {
+                    if let Err(e) = cache.save_host_rate_limit(&host, interval) {
+                        tracing::warn!("站点 API 间隔持久化失败 ({host}): {e}");
+                    }
+                }
+            })),
+        )?);
 
         let hdarea = HdareaMatcher::new(
             client.clone(),

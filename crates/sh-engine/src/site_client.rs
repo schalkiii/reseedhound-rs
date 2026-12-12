@@ -323,6 +323,8 @@ pub struct SiteClientConfig {
     pub retry_count: u32,
     pub retry_delay_secs: f64,
     pub download_interval_secs: f64,
+    /// 阶段2 站点 API 的起始间隔；429 后自适应放大并持久化。
+    pub api_interval_secs: f64,
     /// host -> interval 覆盖
     pub host_intervals: HashMap<String, f64>,
     /// domain -> cookie 字符串
@@ -341,6 +343,7 @@ impl Default for SiteClientConfig {
             retry_count: defaults::GLOBAL_RETRY_COUNT,
             retry_delay_secs: defaults::GLOBAL_RETRY_DELAY,
             download_interval_secs: defaults::GLOBAL_DOWNLOAD_INTERVAL,
+            api_interval_secs: defaults::GLOBAL_API_INTERVAL,
             host_intervals: HashMap::new(),
             site_cookies: HashMap::new(),
         }
@@ -354,6 +357,42 @@ struct HostThrottle {
     backoff: f64,
 }
 
+/// 阶段2 API 的自适应节流状态。
+///
+/// - `next_allowed` 是下一个可用时隙，多个批次任务会按 interval 排队；
+/// - `blocked_until` 是 429 返回的冷却截止时刻，优先级高于时隙；
+/// - 429 时间隔翻倍，连续成功后缓慢回落，收敛到该站不触发限流的间隔。
+#[derive(Default)]
+struct ApiThrottle {
+    next_allowed: Option<Instant>,
+    blocked_until: Option<Instant>,
+    interval_secs: f64,
+    success_streak: u32,
+}
+
+impl ApiThrottle {
+    fn new(interval_secs: f64) -> Self {
+        Self {
+            next_allowed: None,
+            blocked_until: None,
+            interval_secs: if interval_secs.is_finite() {
+                interval_secs.max(0.0)
+            } else {
+                API_MAX_INTERVAL_SECS
+            },
+            success_streak: 0,
+        }
+    }
+}
+
+const API_MIN_INTERVAL_SECS: f64 = 0.5;
+const API_MAX_INTERVAL_SECS: f64 = 120.0;
+const API_DECAY_AFTER_SUCCESSES: u32 = 8;
+const API_DECAY_FACTOR: f64 = 0.8;
+
+/// 持久化回调：把收敛后的间隔写回 SQLite。
+pub type ApiIntervalPersist = Box<dyn Fn(String, f64) + Send + Sync>;
+
 pub struct SiteClient {
     http: reqwest::Client,
     download_http: reqwest::Client,
@@ -361,12 +400,24 @@ pub struct SiteClient {
     config: SiteClientConfig,
     dead_cache: Arc<DeadTorrentCache>,
     host_throttle: Arc<Mutex<HashMap<String, HostThrottle>>>,
+    api_throttle: Arc<Mutex<HashMap<String, ApiThrottle>>>,
+    persist_api_interval: Option<ApiIntervalPersist>,
 }
 
 impl SiteClient {
     pub fn new(
         config: SiteClientConfig,
         dead_cache: Arc<DeadTorrentCache>,
+    ) -> Result<Self, EngineError> {
+        Self::new_with_rate_limits(config, dead_cache, HashMap::new(), None)
+    }
+
+    /// 构造时载入上次持久化的 API 间隔，并注册写回回调。
+    pub fn new_with_rate_limits(
+        config: SiteClientConfig,
+        dead_cache: Arc<DeadTorrentCache>,
+        initial_api_intervals: HashMap<String, f64>,
+        persist_api_interval: Option<ApiIntervalPersist>,
     ) -> Result<Self, EngineError> {
         // force_close 等价：pool_max_idle_per_host(0) 连接用完即关，
         // 规避 PT 站长连接静默断开（PYTHON-INDEX §5.1）
@@ -381,6 +432,15 @@ impl SiteClient {
             .timeout(Duration::from_secs_f64(config.download_timeout_secs))
             .user_agent("SeedHound-RS/1.0")
             .build()?;
+        let api_throttle = initial_api_intervals
+            .into_iter()
+            .map(|(host, interval)| {
+                (
+                    host,
+                    ApiThrottle::new(interval.max(config.api_interval_secs)),
+                )
+            })
+            .collect();
         Ok(Self {
             http,
             download_http,
@@ -388,6 +448,8 @@ impl SiteClient {
             config,
             dead_cache,
             host_throttle: Arc::new(Mutex::new(HashMap::new())),
+            api_throttle: Arc::new(Mutex::new(api_throttle)),
+            persist_api_interval,
         })
     }
 
@@ -453,6 +515,126 @@ impl SiteClient {
                     None
                 }
             })
+    }
+
+    fn host_of(url: &str) -> String {
+        url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .unwrap_or_default()
+    }
+
+    /// 阶段2 API 的 host 级时隙：同一 host 的批次按自适应间隔排队。
+    async fn wait_api_slot(&self, url: &str) {
+        let host = Self::host_of(url);
+        if host.is_empty() {
+            return;
+        }
+        let base = self.config.api_interval_secs;
+        loop {
+            let wait = {
+                let mut map = self.api_throttle.lock().await;
+                let t = map
+                    .entry(host.clone())
+                    .or_insert_with(|| ApiThrottle::new(base));
+                let now = Instant::now();
+                if let Some(blocked) = t.blocked_until {
+                    if blocked > now {
+                        blocked - now
+                    } else {
+                        t.blocked_until = None;
+                        let next = t.next_allowed.unwrap_or(now);
+                        if next <= now {
+                            t.next_allowed = Some(now + Duration::from_secs_f64(t.interval_secs));
+                            return;
+                        }
+                        next - now
+                    }
+                } else {
+                    let next = t.next_allowed.unwrap_or(now);
+                    if next <= now {
+                        t.next_allowed = Some(now + Duration::from_secs_f64(t.interval_secs));
+                        return;
+                    }
+                    next - now
+                }
+            };
+            if wait.is_zero() {
+                return;
+            }
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// 429：先按 Retry-After 冷却，再把该 host 的间隔翻倍。冷却和时隙分开，
+    /// 避免把所有批次都永久压到 45 秒；连续成功后 `note_api_success` 再慢慢回落。
+    async fn note_api_429(&self, url: &str, retry_after: f64) {
+        let host = Self::host_of(url);
+        if host.is_empty() {
+            return;
+        }
+        let retry = if retry_after.is_finite() {
+            retry_after.clamp(0.05, 300.0)
+        } else {
+            5.0
+        };
+        let (old, new) = {
+            let mut map = self.api_throttle.lock().await;
+            let t = map.entry(host.clone()).or_insert_with(ApiThrottle::default);
+            let old = t.interval_secs;
+            // Retry-After 是服务器给出的最低等待时间，直接作为间隔下限，
+            // 避免从 1s 开始连续撞 429 才慢慢翻倍。
+            t.interval_secs = (old.max(API_MIN_INTERVAL_SECS) * 2.0)
+                .max(2.0)
+                .max(retry + 1.0)
+                .min(API_MAX_INTERVAL_SECS);
+            t.success_streak = 0;
+            let until = Instant::now() + Duration::from_secs_f64(retry);
+            t.blocked_until = Some(until);
+            t.next_allowed = Some(match t.next_allowed {
+                Some(next) if next > until => next,
+                _ => until,
+            });
+            (old, t.interval_secs)
+        };
+        if (new - old).abs() > 0.05 {
+            self.persist_api_interval(&host, new);
+        }
+        tracing::info!("站点 {host} API 429，冷却 {retry:.1}s，间隔 {old:.1}s -> {new:.1}s");
+    }
+
+    /// 连续成功后逐步缩短间隔，收敛到刚好不触发 429 的值。
+    async fn note_api_success(&self, url: &str) {
+        let host = Self::host_of(url);
+        if host.is_empty() {
+            return;
+        }
+        let base = self.config.api_interval_secs.max(API_MIN_INTERVAL_SECS);
+        let mut changed = None;
+        {
+            let mut map = self.api_throttle.lock().await;
+            let t = map.entry(host.clone()).or_insert_with(ApiThrottle::default);
+            t.success_streak = t.success_streak.saturating_add(1);
+            if t.success_streak >= API_DECAY_AFTER_SUCCESSES && t.interval_secs > base + 0.05 {
+                let old = t.interval_secs;
+                let new = (old * API_DECAY_FACTOR).max(base);
+                t.interval_secs = new;
+                t.success_streak = 0;
+                if (new - old).abs() > 0.05 {
+                    changed = Some((old, new));
+                }
+            }
+        }
+        if let Some((old, new)) = changed {
+            self.persist_api_interval(&host, new);
+            tracing::debug!("站点 {host} API 间隔回落 {old:.1}s -> {new:.1}s");
+        }
+    }
+
+    fn persist_api_interval(&self, host: &str, interval_secs: f64) {
+        if let Some(persist) = &self.persist_api_interval {
+            persist(host.to_string(), interval_secs);
+        }
     }
 
     /// 检测到限流后放大该 host 的 backoff（对齐 Python：limit_delay / host_interval）。
@@ -663,6 +845,7 @@ impl SiteClient {
 
         for attempt in 0..retries.max(1) {
             attempts = attempt + 1;
+            self.wait_api_slot(url).await;
             {
                 let _permit = match self.semaphore.acquire().await {
                     Ok(p) => p,
@@ -686,6 +869,7 @@ impl SiteClient {
                                             "请求成功 {url}{suffix} (第 {attempt} 次重试后恢复，首次错误: {first_error})"
                                         );
                                     }
+                                    self.note_api_success(url).await;
                                     return Some(v);
                                 }
                                 Err(_) => {
@@ -713,7 +897,9 @@ impl SiteClient {
                                 "{last_error} from {url}{suffix} (attempt {}/{retries})",
                                 attempt + 1
                             );
-                            tokio::time::sleep(Duration::from_secs_f64(retry_after)).await;
+                            // 不在持有全局 permit 时 sleep：只记录冷却和自适应间隔，
+                            // 下一轮循环在 wait_api_slot 中等待，让其它站点先用并发槽。
+                            self.note_api_429(url, retry_after).await;
                             continue;
                         }
                         last_error = format!("HTTP {code}");
@@ -911,6 +1097,103 @@ mod tests {
         assert!(elapsed >= Duration::from_millis(190), "elapsed {elapsed:?}");
     }
 
+    #[tokio::test]
+    async fn api_throttle_blocks_after_429_and_decays() {
+        let config = SiteClientConfig {
+            api_interval_secs: 0.0,
+            ..Default::default()
+        };
+        let client = SiteClient::new(config, Arc::new(DeadTorrentCache::new())).unwrap();
+        client.note_api_429("https://example.com/api", 0.2).await;
+        let start = Instant::now();
+        client.wait_api_slot("https://example.com/api").await;
+        assert!(
+            start.elapsed() >= Duration::from_millis(150),
+            "429 cooldown should block next slot: {:?}",
+            start.elapsed()
+        );
+        let interval = {
+            let map = client.api_throttle.lock().await;
+            map.get("example.com").unwrap().interval_secs
+        };
+        assert!(interval >= 2.0, "interval should grow: {interval}");
+
+        for _ in 0..API_DECAY_AFTER_SUCCESSES {
+            client.note_api_success("https://example.com/api").await;
+        }
+        let interval = {
+            let map = client.api_throttle.lock().await;
+            map.get("example.com").unwrap().interval_secs
+        };
+        assert!(interval < 2.0, "interval should decay: {interval}");
+        assert!(interval >= API_MIN_INTERVAL_SECS);
+    }
+
+    #[tokio::test]
+    async fn api_throttle_persists_changed_interval() {
+        let saved: TestArc<std::sync::Mutex<Vec<(String, f64)>>> =
+            TestArc::new(std::sync::Mutex::new(Vec::new()));
+        let client = SiteClient::new_with_rate_limits(
+            SiteClientConfig {
+                api_interval_secs: 0.0,
+                ..Default::default()
+            },
+            Arc::new(DeadTorrentCache::new()),
+            HashMap::new(),
+            Some(Box::new({
+                let saved = saved.clone();
+                move |host, interval| {
+                    saved.lock().unwrap().push((host, interval));
+                }
+            })),
+        )
+        .unwrap();
+        client.note_api_429("https://example.com/api", 0.01).await;
+        let saved = saved.lock().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].0, "example.com");
+        assert!(saved[0].1 >= 2.0);
+    }
+
+    #[tokio::test]
+    async fn post_json_retries_429_with_retry_after() {
+        let calls = TestArc::new(std::sync::atomic::AtomicUsize::new(0));
+        let port = spawn_mock(Box::new({
+            let calls = calls.clone();
+            move |_path| {
+                let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    (
+                        429,
+                        vec![("Retry-After".to_string(), "0.05".to_string())],
+                        b"{}".to_vec(),
+                    )
+                } else {
+                    (200, Vec::new(), br#"{"ok":true}"#.to_vec())
+                }
+            }
+        }))
+        .await;
+        let client = client_with(5.0, 2, 0.0);
+        let start = Instant::now();
+        let result = client
+            .post_json(
+                &format!("http://127.0.0.1:{port}/api/pieces-hash"),
+                &serde_json::json!({"pieces_hash": ["a"]}),
+                None,
+                2,
+                "Mock",
+            )
+            .await;
+        assert!(result.is_some());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            start.elapsed() >= Duration::from_millis(40),
+            "should honor Retry-After: {:?}",
+            start.elapsed()
+        );
+    }
+
     #[test]
     fn hint_delay_matches_chinese_and_english() {
         assert_eq!(
@@ -941,6 +1224,7 @@ mod tests {
             cfg.download_interval_secs,
             defaults::GLOBAL_DOWNLOAD_INTERVAL
         );
+        assert_eq!(cfg.api_interval_secs, defaults::GLOBAL_API_INTERVAL);
     }
 
     use std::sync::Arc as TestArc;
@@ -1016,6 +1300,7 @@ mod tests {
                 retry_count: retry,
                 retry_delay_secs: 0.0,
                 download_interval_secs: interval,
+                api_interval_secs: 0.0,
                 host_intervals: HashMap::new(),
                 site_cookies: HashMap::new(),
             },

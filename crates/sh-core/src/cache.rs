@@ -111,6 +111,11 @@ impl TorrentCache {
             );
             CREATE INDEX IF NOT EXISTS idx_site_query_checked
             ON site_query_cache(checked_at);
+            CREATE TABLE IF NOT EXISTS host_rate_limits (
+                host TEXT PRIMARY KEY,
+                interval_secs REAL NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS dead_torrents (
                 site_name TEXT NOT NULL,
                 torrent_id INTEGER NOT NULL,
@@ -522,6 +527,41 @@ impl TorrentCache {
         Ok(deleted)
     }
 
+    /// 读取上一次运行收敛出的站点 API 间隔（host -> 秒）。
+    ///
+    /// 只保存间隔本身，不保存 `next_allowed` 这类进程内时刻；这样重启后不会
+    /// 因为旧时间戳而永久阻塞。非法值直接跳过，按默认间隔重新学习。
+    pub fn load_host_rate_limits(&self) -> anyhow::Result<std::collections::HashMap<String, f64>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT host, interval_secs FROM host_rate_limits")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        let mut out = std::collections::HashMap::new();
+        for row in rows {
+            let (host, interval) = row?;
+            if !host.is_empty() && interval.is_finite() && interval > 0.0 {
+                out.insert(host, interval);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 持久化一个 host 的 API 间隔；调用方负责只在间隔真正变化时写。
+    pub fn save_host_rate_limit(&self, host: &str, interval_secs: f64) -> anyhow::Result<()> {
+        if host.is_empty() || !interval_secs.is_finite() || interval_secs <= 0.0 {
+            return Ok(());
+        }
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO host_rate_limits (host, interval_secs, updated_at) VALUES (?, ?, ?) \
+             ON CONFLICT(host) DO UPDATE SET interval_secs = excluded.interval_secs, \
+             updated_at = excluded.updated_at",
+            rusqlite::params![host, interval_secs, now_unix_secs()],
+        )?;
+        Ok(())
+    }
+
     pub fn get_stats(&self) -> anyhow::Result<(i64, i64)> {
         let conn = self.conn();
         let cached: i64 = conn.query_row("SELECT COUNT(*) FROM pieces_cache", [], |r| r.get(0))?;
@@ -644,6 +684,22 @@ mod tests {
             .fresh_site_queries("site1", &["a".into()], 3600)
             .unwrap()
             .contains("a"));
+    }
+
+    #[test]
+    fn host_rate_limits_roundtrip() {
+        let db = tmp_db("host_rate_limits");
+        let cache = TorrentCache::open(&db).unwrap();
+        cache.save_host_rate_limit("example.com", 4.0).unwrap();
+        cache.save_host_rate_limit("other.example", 12.5).unwrap();
+        let loaded = cache.load_host_rate_limits().unwrap();
+        assert_eq!(loaded.get("example.com"), Some(&4.0));
+        assert_eq!(loaded.get("other.example"), Some(&12.5));
+
+        // 同一 host 只保留最新值
+        cache.save_host_rate_limit("example.com", 9.0).unwrap();
+        let loaded = cache.load_host_rate_limits().unwrap();
+        assert_eq!(loaded.get("example.com"), Some(&9.0));
     }
 
     #[test]

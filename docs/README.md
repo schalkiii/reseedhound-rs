@@ -14,6 +14,7 @@
 | [PERF-2026-12-09-stage1.md](PERF-2026-12-09-stage1.md) | 阶段1 目录扫描新旧构建对照（43,299 个种子） |
 | [PERF-2026-12-09-stage2-negative-cache.md](PERF-2026-12-09-stage2-negative-cache.md) | 阶段2 站点查询负缓存：设计、测试与生产对照 |
 | [FIX-2026-12-09-qb-visibility.md](FIX-2026-12-09-qb-visibility.md) | qB 批量添加后的可见性对账（0.2.9） |
+| [FIX-2026-12-12-429-throttle.md](FIX-2026-12-12-429-throttle.md) | 阶段2 429 日志规律与自适应限速（0.2.11） |
 | [PYTHON-INDEX.md](PYTHON-INDEX.md) | Python 版行为规格基线，Rust 对齐依据 |
 
 `deploy/BUILD-INFO.txt` 是部署产物对应哪次提交、哪个 sha256 的唯一标记，不放进 docs。
